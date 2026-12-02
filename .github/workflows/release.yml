@@ -1,0 +1,283 @@
+# Release: push a tag `vX.Y.Z` matching the version in Cargo.toml.
+#
+#   - checks the tag against Cargo.toml, runs the tests and clippy;
+#   - builds the binary for every platform (GitHub Release archives) and the PyPI wheels;
+#   - signs and notarizes the macOS binaries (Developer ID), in the archives and the wheels;
+#   - publishes to PyPI (trusted publishing), crates.io, npm and a GitHub Release.
+#
+# A manual run (Actions → release → Run workflow) builds everything and publishes nothing.
+# See RELEASING.md for the one-time setup.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - id: version
+        name: Version from Cargo.toml (and the tag must match)
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["version"])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version"
+            exit 1
+          fi
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  binaries:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, musl: true }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, musl: true }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: matrix.musl
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Archive
+        shell: bash
+        run: |
+          name="larktools-${{ needs.check.outputs.version }}-${{ matrix.target }}"
+          mkdir "$name"
+          cp README.md LICENSE* "$name"/ 2>/dev/null || cp README.md "$name"/
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/larktools.exe" "$name"/
+            7z a "$name.zip" "$name" > /dev/null
+            sha256sum "$name.zip" > "$name.zip.sha256"
+          else
+            cp "target/${{ matrix.target }}/release/larktools" "$name"/
+            tar czf "$name.tar.gz" "$name"
+            shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: |
+            larktools-*.tar.gz*
+            larktools-*.zip*
+
+  wheels:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64, manylinux: auto }
+          - { os: ubuntu-latest, target: aarch64, manylinux: auto }
+          - { os: ubuntu-latest, target: x86_64, manylinux: musllinux_1_2 }
+          - { os: ubuntu-latest, target: aarch64, manylinux: musllinux_1_2 }
+          - { os: macos-latest, target: x86_64 }
+          - { os: macos-latest, target: aarch64 }
+          - { os: windows-latest, target: x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --release --locked --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.target }}-${{ matrix.manylinux || 'native' }}
+          path: dist/*.whl
+
+  sdist:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+
+  macos-sign:
+    # Signs and notarizes the macOS binaries in the archives and the wheels, replacing the artifacts.
+    # Secrets live in the `apple` environment (RELEASING.md). Without them a manual run stays unsigned;
+    # a tag fails.
+    needs: [binaries, wheels]
+    runs-on: macos-latest
+    environment: apple
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*-apple-darwin
+          path: archives
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheel-macos-*
+          path: wheels
+          merge-multiple: true
+      - id: sign
+        name: Sign and notarize
+        env:
+          APPLE_CERT_SHA1: ${{ secrets.APPLE_CERT_SHA1 }}
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          if [ -z "$APPLE_CERT_P12" ]; then
+            if [ "${GITHUB_REF_TYPE}" = tag ]; then
+              echo "::error::no signing secrets in the 'apple' environment; refusing to release unsigned"
+              exit 1
+            fi
+            echo "::warning::no signing secrets: the macOS binaries stay unsigned"
+            exit 0
+          fi
+          .github/scripts/macos-sign.sh archives wheels
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - if: steps.sign.outputs.signed
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-aarch64-apple-darwin
+          path: archives/*aarch64-apple-darwin*
+          overwrite: true
+      - if: steps.sign.outputs.signed
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-x86_64-apple-darwin
+          path: archives/*x86_64-apple-darwin*
+          overwrite: true
+      - if: steps.sign.outputs.signed
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheel-macos-latest-aarch64-native
+          path: wheels/*arm64.whl
+          overwrite: true
+      - if: steps.sign.outputs.signed
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheel-macos-latest-x86_64-native
+          path: wheels/*x86_64.whl
+          overwrite: true
+
+  npm:
+    needs: [check, binaries, macos-sign]
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write   # npm trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@latest   # trusted publishing needs npm >= 11.5.1
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          path: archives
+          merge-multiple: true
+      - run: node npm/build.mjs "${{ needs.check.outputs.version }}" archives npm/out
+      # Platform packages first: the main package depends on them.
+      # Trusted publishing (OIDC): no token. npm only lets a token with 2FA bypass stage a package's
+      # first version, so each new package is published once by hand (RELEASING.md). A version that
+      # is already on npm is skipped, so a re-run is safe.
+      - name: Publish (dry run unless this is a tag)
+        run: |
+          flags="--access public --provenance"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then flags="$flags --dry-run"; fi
+          publish() {
+            name=$(node -p "require('./$1/package.json').name")
+            version=$(node -p "require('./$1/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm"
+            else
+              (cd "$1" && npm publish $flags)
+            fi
+          }
+          for dir in npm/out/*/; do
+            [ "$(basename "$dir")" = larktools ] && continue
+            publish "${dir%/}"
+          done
+          publish npm/out/larktools
+
+  # ---- publishing: only for a pushed tag ----
+
+  pypi:
+    if: github.ref_type == 'tag'
+    needs: [check, binaries, wheels, sdist, macos-sign]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write   # trusted publishing: no PyPI token is stored anywhere
+    steps:
+      # Wheels and the sdist only — never the binary archives.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          name: sdist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  crates:
+    if: github.ref_type == 'tag'
+    needs: [check, binaries, wheels, sdist]
+    runs-on: ubuntu-latest
+    environment: crates-io
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  github-release:
+    if: github.ref_type == 'tag'
+    needs: [check, binaries, wheels, sdist, macos-sign]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true

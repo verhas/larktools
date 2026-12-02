@@ -55,7 +55,7 @@ is listed in spec §13 and in its **[proposed]** sections.
 3. ~~`git init`, `CLAUDE.md`, `README.md`, `docs/spec.md`~~.
 4. ~~Acceptance scripts~~: `examples/.larktools/` (`number`, `align-tables`, `markdown.star`) with
    expected outputs, verified under marklark's Starlark interpreter.
-5. Cargo skeleton in marklark's shape: `src/lib.rs` + `src/main.rs`, `pyproject.toml`, `npm/`,
-   `.github/workflows/release.yml`, licences, `RELEASING.md`.
+5. ~~Cargo skeleton in marklark's shape~~: `src/lib.rs` + `src/main.rs`, `pyproject.toml`, `npm/`,
+   `.github/workflows/release.yml`, licences, `RELEASING.md`, `INSTALL.md`.
 6. Implement: lookup and config → Starlark runner, level 1, `ctx.replace`, apply/`--diff`/`--check`
    (the examples pass) → levels 2–3 → filter mode → `-i`/`-u` → MCP.

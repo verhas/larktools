@@ -1,0 +1,24 @@
+[package]
+name = "larktools"
+version = "0.1.0"
+edition = "2024"
+description = "Run sandboxed, user-managed Starlark scripts that edit text documents"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/verhas/larktools"
+keywords = ["starlark", "markdown", "text", "cli", "mcp"]
+categories = ["command-line-utilities", "text-processing"]
+publish = true
+exclude = [".github", ".claude", "npm"]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "larktools"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned exactly, and to the same versions as marklark (spec §5.1): scripts behave the same in both.
+starlark = "=0.14.3"
+starlark_syntax = "=0.14.2"
+clap = { version = "4.6.10", features = ["derive"] }

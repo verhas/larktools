@@ -1,0 +1,26 @@
+# Python packaging: `pip install larktools` installs the compiled larktools binary (no Rust needed).
+# maturin builds one wheel per platform from the Cargo project; the version comes from Cargo.toml.
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "larktools"
+description = "Run sandboxed, user-managed Starlark scripts that edit text documents"
+readme = "README.md"
+license = { text = "MIT OR Apache-2.0" }
+requires-python = ">=3.8"
+keywords = ["markdown", "starlark", "text", "documentation", "mcp"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Rust",
+    "Topic :: Documentation",
+    "Topic :: Text Processing",
+    "Topic :: Text Processing :: Markup :: Markdown",
+]
+dynamic = ["version"]
+
+[tool.maturin]
+bindings = "bin"
+strip = true
