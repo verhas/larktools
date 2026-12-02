@@ -46,7 +46,7 @@ def main(ctx, docs):
 ## 4. Open details
 
 S1–S7 were settled on 2026-12-02 (D34–D40) and written into [spec.md](spec.md). What is still open
-is listed in spec §13 and in its **[proposed]** sections.
+is listed in spec §13; as of D67 nothing is.
 
 ## 5. Path to the first line of Rust
 

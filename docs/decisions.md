@@ -488,3 +488,34 @@ An unread option is reported as unknown (D45), but the message must not claim a 
 option can go unread because another option given makes it pointless. The message is "`--start` was not used by
 `number` (misspelled, or not valid with the other options given)". Scripts are advised to read all
 options first and reject such combinations themselves (api.md §5).
+
+## D67. Proposed spec details accepted (2026-12-02)
+
+Accepted as written in spec.md: zero documents allowed, a file named twice and a Windows glob matching
+nothing are usage errors (§3.3); resolving unqualified command names and the name syntax (§4.2); the
+search path format, `LARKTOOLS_PATH` first (§4.3); the `load()` details (§4.4); symlinks resolved, a
+target outside the root missing (§6.2); the glob syntax (§6.4); the package options (§8.1); the
+`config.toml` format (§8.3); the MCP tool shape (§9); the exit code values (§10). The spec has no
+proposed items left.
+
+## D68. Project packages: commit `config.toml`, not the checkouts (2026-12-02)
+
+In the project scope, `.larktools/config.toml` is committed and `.larktools/installed/` is gitignored.
+After a clone, `larktools -u` installs the missing packages. A command from a package that is not
+installed fails with "run larktools -u"; larktools never fetches on its own.
+
+*Reasoning*: nested git checkouts in a repository are awkward (submodules or vendored copies); the
+config records exactly what to install, pinned commit included, so `-u` reproduces it.
+
+## D69. No dependencies between packages (2026-12-02)
+
+A package declares no dependencies and larktools resolves none: installing one package never installs
+another. A package using another names it in `load()` (`load("markdown::markdown.star", …)`) and says
+in its README what to install; the user installs it, in any scope. A load naming a package that is
+not installed stops the script with a message naming both. No version constraints between packages;
+`ctx.require(api=n)` covers the larktools version.
+
+*Reasoning*: packages are small script collections; resolution, version ranges and conflicts would
+make larktools a package manager, the kind of growth the god-tool lesson warns about. The explicit
+`pkg::` in `load()` makes a missing package obvious and the error message precise. Revisit if real
+packages show a need.

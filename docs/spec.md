@@ -1,8 +1,7 @@
 # larktools specification
 
-Sections are labelled **[decided]** (agreed with the owner; the `D` numbers point into
-[decisions.md](decisions.md)) or **[proposed]** (the author's leaning, open for review). Open items are
-collected in §13.
+Everything here is decided with the owner; the `D` numbers point to the reasoning in
+[decisions.md](decisions.md). Open items, if any, are collected in §13.
 
 ## 1. Purpose [decided]
 
@@ -63,7 +62,7 @@ Options need no declaration.
 - On Windows, larktools expands arguments that contain glob characters, with Unix shell syntax and
   semantics, skipping gitignored and secret files (§6.4). On Unix the shell expands; a quoted `'*.md'`
   is a file named `*.md`.
-- [proposed] Zero documents is allowed (`docs` is empty). The same file named twice is a usage error.
+- Zero documents is allowed (`docs` is empty). The same file named twice is a usage error.
   A glob that matches nothing on Windows is an error (as in zsh), not a literal.
 
 ### 3.4 Filter mode [decided] (D23)
@@ -78,7 +77,7 @@ proposes no change). The document's directory, for relative paths, is the curren
 
 ```text
 .larktools/
-  config.toml            search path, installed packages (§8.2)
+  config.toml            search path, installed packages (§8.3)
   commands/<name>.star   commands of this scope
   lib/<name>.star        libraries for load()
   installed/<package>/   package checkouts; each mirrors this layout (commands/, lib/)
@@ -90,17 +89,17 @@ A scope's own commands are named by their file name: `commands/ft.star` is `ft`.
 are `<package>::<command>`. Scopes are searched in order (§2); the first scope with a match wins, so a
 project command shadows a user command.
 
-[proposed] Within one scope, an unqualified name means the scope's own command if there is one;
+Within one scope, an unqualified name means the scope's own command if there is one;
 otherwise the package command of that name if exactly one package has it; if several do, larktools
 refuses and lists the qualified names. A qualified name `pkg::ft` searches the scopes for the package.
 Command and package names are `[a-z0-9][a-z0-9_-]*`.
 
-### 4.3 Search path [decided] (D14) / format [proposed]
+### 4.3 Search path [decided] (D14, D67)
 
 `path = ["dir", …]` in a `config.toml` and the environment variable `LARKTOOLS_PATH` (OS path-list
 syntax) add scopes between the project and the user scope; `LARKTOOLS_PATH` comes first.
 
-### 4.4 `load()` [decided] (D14) / details [proposed]
+### 4.4 `load()` [decided] (D14, D67)
 
 `load("markdown.star", "headings")` searches `lib/` in the same scope order as commands. Inside a
 package, the package's own `lib/` is searched first. `load("pkg::markdown.star", …)` names a package's
@@ -158,9 +157,9 @@ At every level only documents can be written. The level comes only from the comm
 
 ### 6.2 Paths [decided] (D34)
 
-Relative paths are relative to the document's directory (`doc.read`, `doc.glob`); `//` paths are
+Relative paths are relative to the document's directory (`f.file`, `f.exists`, `f.glob`); `//` paths are
 relative to the project root. After lexical normalisation a path must lie inside the project root:
-`//../myProject/pom.xml` works if the root directory is named `myProject`. [proposed] Symlinks are
+`//../myProject/pom.xml` works if the root directory is named `myProject`. Symlinks are
 resolved, and a target outside the root is treated as a missing file.
 
 ### 6.3 Secrets [decided] (D5, D22)
@@ -170,7 +169,7 @@ Gitignored files (every `.gitignore` under the root, git present or not, like ma
 `id_ed25519*`) do not exist for scripts: reading behaves like reading a missing file, and `glob` never
 returns them. Exception: a gitignored file named as a document is a document; a secret never is.
 
-### 6.4 Globs [decided] (D40) / syntax [proposed]
+### 6.4 Globs [decided] (D40, D67)
 
 Unix shell syntax: `*` and `?` (not matching `/`, nor a leading `.`), `[...]`, `**` for any number of
 directories (as zsh and bash `globstar`). Gitignored and secret files are skipped. Results sorted.
@@ -189,7 +188,7 @@ directories (as zsh and bash `globstar`). Gitignored and secret files are skippe
 
 ## 8. Packages
 
-### 8.1 Install, update, uninstall [decided] (D28, D39) / options [proposed]
+### 8.1 Install, update, uninstall [decided] (D28, D39, D67)
 
 - `-i URL` clones with the `git` command into `<scope>/installed/<name>`; the default scope is the
   project, `-g` the user. The name is the URL's last path segment without `.git`; `--name=N` overrides.
@@ -198,8 +197,28 @@ directories (as zsh and bash `globstar`). Gitignored and secret files are skippe
   (or `--branch`, `--commit`) changes the choice.
 - `-u` without names updates every package of the scope.
 - `--uninstall PACKAGE` removes the checkout and the config entry.
+- In the project scope, only `config.toml` is committed; `.larktools/installed/` is gitignored. After a
+  clone, `larktools -u` installs the packages listed in `config.toml` that are missing. A command from
+  a package that is not installed fails with "package `markdown` is not installed: run larktools -u".
+  larktools never fetches on its own (D68).
 
-### 8.2 `config.toml` [proposed]
+### 8.2 Dependencies between packages [decided] (D69)
+
+Packages declare no dependencies, and larktools resolves none: installing a package never installs
+another. A package that uses another one names it in `load()`, `load("markdown::markdown.star", …)`,
+and its README says which packages to install. The user installs them, in any scope: a package is
+found through the usual scope order (§2), so a user-scope `markdown` serves every project.
+
+When a load names a package that is not installed, the script stops (exit 2) with
+"`docs::toc` loads `markdown::markdown.star`, but package `markdown` is not installed". There are no
+version constraints between packages; a package that needs a newer larktools says so with
+`ctx.require(api=n)` (D59).
+
+Why: managing versions and dependencies (resolution, version ranges, conflicts, upgrades) is complex,
+and not worth it for the purpose. Packages are small collections of scripts;
+installing what a README lists is simple, and a missing package is reported precisely.
+
+### 8.3 `config.toml` [decided] (D67)
 
 ```toml
 path = ["~/work/lark-scripts"]
@@ -210,15 +229,16 @@ branch = "main"                 # or: tag = "v1.2" / commit = "…"
 commit = "4f2c…"                # the checked-out commit
 ```
 
-## 9. MCP [decided] (D31, D37) / shape [proposed]
+## 9. MCP [decided] (D31, D37, D67)
 
 `larktools --mcp -aN` serves on stdio; the level is fixed for the session. Each command is a tool
 (name: `ft`, or `pkg__ft` for `pkg::ft`, as MCP tool names allow no `:`), described by its docstring,
 with input `{documents: [path…], options: {name: str|bool}, mode: "apply"|"diff"|"check"}`; `mode` is
-required, so the agent passes what the user asked for. Results: changed documents, the diff for
+required, so the agent passes what the user asked for. Option values are strings as on the command
+line (a list option is comma-separated); the script converts them (D45). Results: changed documents, the diff for
 `diff`, warnings, the error. The command list is rescanned on every `tools/list`.
 
-## 10. Messages and exit codes [decided] (D26, D36) / values [proposed]
+## 10. Messages and exit codes [decided] (D26, D36, D67)
 
 Everything except the document (filter mode) and the diff (`--diff`) goes to stderr.
 
@@ -243,8 +263,4 @@ command-line option suppresses the question.
 
 ## 13. Open
 
-1. Review the [proposed] parts above.
-2. Project-scope packages: commit `.larktools/installed/` (nested git checkouts) or only
-   `config.toml`, with `installed/` gitignored and `larktools -u` installing missing packages after a
-   clone? Leaning: the latter; a command from a package that is not installed fails with "run
-   larktools -u". larktools never fetches on its own.
+Nothing at the moment.
