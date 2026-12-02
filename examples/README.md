@@ -2,8 +2,8 @@
 
 - `.larktools/commands/number.star`: number headings across documents (`larktools number`).
 - `.larktools/commands/align-tables.star`: align Markdown pipe tables (`larktools align-tables`).
-- `.larktools/lib/markdown.star`: Markdown helpers in plain Starlark (headings, fences, tables).
-- `.larktools/lib/stamp.star`: timestamps that move only when the content does (D54).
+- `.larktools/lib/markdown.star`: Markdown helpers in plain Starlark (headings, fences, tables, front
+  matter, and `time_generated` reading the `generated` front-matter key, D64).
 - `docs/`: input documents.
 - `expected/<command>/`: the expected result of running `<command>` with default options on both
   documents in `docs/` together:

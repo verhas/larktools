@@ -7,8 +7,8 @@ for review. Spec §5 summarises this file.
 ## 1. Principles
 
 1. **Deterministic except the clock** (D54). Same documents, same readable files, same options and the
-   same clock reading → same result. One clock reading per run (`ctx.now()`); no randomness,
-   environment, network or processes.
+   same time → same result. The time is one value per run, `ctx.now` (D60); no randomness,
+   environment, network or processes. `--check` relies on this: it reruns at the stored time (D63).
 2. **Small host, rich libraries.** The host provides what Starlark cannot do well or safely: file access
    under the levels, regular expressions, Unicode, data formats, hashing, and helpers for loops that
    are slow in Starlark (D53). Format knowledge is in `.star` libraries (D10).
@@ -25,6 +25,19 @@ def main(ctx, docs):
 ```
 
 `docs` is the list of documents in argument order. The return value is ignored.
+
+A command may also define, or load from a library, the function that reads a document's stored
+generation time (D62):
+
+```python
+def time_generated(ctx, doc):
+    ...                       # a time value, or None
+```
+
+If it exists, larktools calls it for every document before `main`; the result is `doc.time`. It may
+read the document and, at the granted level, other files; it must not finish the document. A library
+offers it for its format, and a command takes it with one line:
+`load("markdown.star", "time_generated")`. There is no wildcard load.
 
 ## 3. Files and documents
 
@@ -54,7 +67,8 @@ Content is read lazily and once per run.
 
 ### 3.2 Documents (D44, D55, D56)
 
-A document also has `doc.index`, its position in `docs`, and three methods that **finish** it. Each
+A document also has `doc.index`, its position in `docs`; `doc.time`, when its content was last
+generated, as `time_generated` returned it, or `None` (§2, D62); and three methods that **finish** it. Each
 document is finished exactly once:
 
 | Call | Outcome |
@@ -84,51 +98,97 @@ written as is.
 | Member | Meaning |
 |---|---|
 | `ctx.option(name, default)` | a script option, converted to the type of `default` (§5, D45) |
+| `ctx.option(name, type=str)` | a mandatory script option (§5, D58) |
 | `ctx.options` | all options as given: `{name: str or True}` |
 | `ctx.level` | the granted level, 1–3 (D4) |
-| `ctx.require(n)` | fail with "`<command>` needs -a`n`" unless `ctx.level >= n` (D12) |
+| `ctx.require(level=n, api=n)` | named arguments only; fail with "`<command>` needs -a`n`" unless `ctx.level >= level`, with "`<command>` needs larktools with script API `n`" unless `ctx.api >= api` (D59) |
 | `ctx.accept("UTF-8")` | fail unless every document is valid UTF-8 (D35) |
 | `ctx.warn(message)` | a warning about no particular file (§6) |
 | `ctx.error(message)` | an error about no particular file; the script continues; nothing is written, exit 2 (D46, D57) |
 | `ctx.file(path)`, `ctx.exists(path)`, `ctx.glob(pattern)` | as on files (§3.1), `//` paths only (D41) |
-| `ctx.now()` | the run's single clock reading, a time value (§4.1, D54) |
+| `ctx.now` | the run's time, a time value (§4.1, D60) |
 | `ctx.command` | the name the command was invoked by: `number`, `markdown::ft` (D52) |
 | `ctx.api` | the script API version, an int; `1` in the first release (D52) |
-| `ctx.require_api(n)` | fail with "needs larktools with script API `n`" unless `ctx.api >= n` (D52) |
 
-### 4.1 Time (D54)
+### 4.1 Time (D54, D60, D62, D63)
 
-`ctx.now()` returns the instant the run started; every call in a run returns the same one. Unless
-fixed by `--now=<RFC 3339 time>` or `SOURCE_DATE_EPOCH` (seconds), it is the system clock.
+`ctx.now` is the run's time: the system clock when the run started, or the time given by `--now` or
+`SOURCE_DATE_EPOCH` (seconds). It has the same value throughout the run. Under `--check` it is the
+document's stored time instead (below).
 
 | Member | Meaning |
 |---|---|
 | `t.epoch` | seconds since 1970-01-01 UTC (int) |
-| `t.utc`, `t.local` | broken-down time: `year`, `month`, `day`, `hour`, `minute`, `second`, `weekday` (0 = Monday), `offset` (`"+01:00"`, `"+00:00"` for UTC), `zone` (IANA name such as `"Europe/Budapest"` when known, `"UTC"`) |
+| `t.filetime` | 100 ns steps since 1601-01-01 UTC, the Windows `FILETIME` (int) |
+| `t.utc`, `t.local` | broken-down time: `year`, `month`, `day`, `hour`, `minute`, `second`, `nanosecond`, `weekday` (0 = Monday), `offset` (`"+01:00"`, `"+00:00"` for UTC), `zone` (IANA name such as `"Europe/Budapest"` when known, `"UTC"`) |
 | `t.format(fmt, tz="local")` | `strftime`-style formatting (`%Y-%m-%d %H:%M:%S %z`, `%Z`, …); `tz` is `"local"` or `"utc"` |
-| `t.iso(tz="local")` | RFC 3339: `2026-12-02T13:42:05+01:00`, or `…Z` for UTC |
+| `t.iso(tz="local", digits=0)` | RFC 3339: `2026-12-02T13:42:05+01:00`, or `…Z` for UTC; `digits` fractional-second digits [proposed] |
+| `time.parse(s)` | a time value from RFC 3339 text; fails on anything else (D60) |
 
 [proposed] The local time zone is the system's; the `TZ` environment variable overrides it (tests set
-`TZ=UTC` together with `--now`). Precision is whole seconds.
+`TZ=UTC` together with `--now`).
 
-**Changing a timestamp only when the content changed** (the pattern of D54), with the example library
-`stamp.star`:
+**Stored times and `--check`** (D62, D63). A document that shows when its content was generated
+stores that time itself, and `time_generated` reads it back as `doc.time`:
+
+| Mode | `ctx.now` | Result |
+|---|---|---|
+| apply, `--diff` | the run's time | the script decides whether to change the stored time, usually only when the content around it changed |
+| `--check` | the document's `doc.time`; the run's time if it is `None` | the whole proposal is compared with the document; equal means up to date |
+
+Under `--check` the run is a replay: unchanged inputs reproduce the document exactly, stored time
+included, whatever the script did with the time. A document with no stored time is checked against
+the current time, so if the script writes one, the document shows as out of date. `--now TIME`
+replaces the clock only, never a stored time.
+
+[proposed] **Several stored times.** `ctx.now` has one value per run, so `main` runs once per distinct
+stored time, plus once at the current time if a document has none. Every run gets all documents in
+`docs`, because a command may carry state from one document to the next (`number` does); each
+document is **judged** only in the run with its own time. For
+`larktools --check prices intro.md setup.md pricing.md faq.md`, where `intro.md` and `setup.md` were
+generated at T1, `pricing.md` at T3, and `faq.md` has no stored time:
+
+| Run | `ctx.now` | `docs` | Judged |
+|---|---|---|---|
+| 1 | T1 | intro, setup, pricing, faq | `intro.md`, `setup.md` |
+| 2 | T3 | intro, setup, pricing, faq | `pricing.md` |
+| 3 | the run's time (clock, `--now`, `SOURCE_DATE_EPOCH`) | intro, setup, pricing, faq | `faq.md` |
+
+- Every run must finish every document; an unfinished document or a script that stops is an error in
+  any run (exit 2).
+- In a run, the outcome and the messages of a document not judged there are ignored: at T1,
+  `pricing.md` may well look out of date, but that is not its time.
+- Messages about no document (`ctx.warn`, `ctx.error`) count from every run; identical ones are
+  printed once.
+- The exit code is taken over the judged results: 1 if a judged proposal differs from its document,
+  2 if a judged document failed or `ctx.error` was called, otherwise 0. The runs share no state, so
+  their order does not matter.
+
+**One run is enough when the time is not read.** If the first run never reads `ctx.now`, the other
+runs would take exactly the same steps (nothing else varies, D54), so all documents are judged from
+the first run and no more runs are made. Any read during `main` counts, also inside a library
+function and even if the value is thrown away. Reads inside `time_generated` do not: it runs once per
+document before the runs, and its result `doc.time` is an input, the same in every run. A command that
+shows no time, like `number` or `align-tables`, therefore always checks in one run.
+
+Example, with the front-matter helpers of `markdown.star` (D64):
 
 ```python
-load("stamp.star", "finish_stamped")
+load("markdown.star", "time_generated", "set_front_matter")
 
 def main(ctx, docs):
-    ctx.require(2)
+    ctx.require(level=2)
     ctx.accept("UTF-8")
-    stamp = "Information was fetched " + ctx.now().format("%Y-%m-%d %H:%M %Z")
     for doc in docs:
         new = include_prices(doc.text, doc.file("//data/prices.md").text)  # the script's own work
-        finish_stamped(doc, new, r"(?m)^Information was fetched .*$", stamp)
+        if new == doc.text:
+            doc.checked()                    # only the clock moved: keep the stored time
+        else:
+            doc.propose(set_front_matter(new, "generated", ctx.now.iso()))
 ```
 
-`finish_stamped` calls `doc.checked()` if `new` equals the document's text (the old timestamp is
-still in `new`, so a moved clock alone is no change); otherwise it replaces the stamp line and calls
-`doc.propose`.
+`new` keeps the old front matter, so it equals the document when no price changed. Under `--check`
+the replay at the stored time gives the same text, and a changed price gives a different one.
 
 ## 5. Options (D18, D45)
 
@@ -141,6 +201,10 @@ still in `new`, so a moved clock alone is no change); otherwise it replaces the 
 | `str` | error | `value` | `default` |
 | `list` [proposed] | error | `value` split at `,` | `default` |
 | `None` [proposed] | `True` | `value` as `str` | `None` |
+
+`ctx.option(name)` without a default makes the option mandatory (D58): if it is missing, the script
+stops with "`--name` is required". The value is a `str`; `ctx.option(name, type=int)` (also `bool`,
+`list`) converts it as the table does. Only `type=bool` accepts a bare `--name`.
 
 An option given on the command line that the script never asked for with `ctx.option` is an error
 when `main` returns ("unknown option `--widht`"); nothing is written. [proposed] Reading `ctx.options`
@@ -213,6 +277,11 @@ per run.
 
 `hash.sha256(v)`, `hash.blake3(v)`: `v` is `str` (as UTF-8) or `bytes`; the result is lower-case hex.
 
+### 7.6 `time` (D60)
+
+`time.parse(s)`: a time value (§4.1) from RFC 3339 text, keeping its offset; fails on anything else.
+There is no clock function: the only "now" is `ctx.now`.
+
 ## 8. Starlark (D51)
 
 The extended dialect pinned in `src/lang.rs`, as in marklark: no `while`, top-level `for` allowed. On top
@@ -224,7 +293,8 @@ of the standard library: type annotations (allowed, not required, checked at run
 
 - Writing anything but documents (D13; writing another file with the user's consent comes later).
 - Running another command; `load()` shares code.
-- State kept between runs, environment variables, randomness. (The clock is one reading per run, D54.)
+- State kept between runs, environment variables, randomness. (The clock is one value per run, D60; a
+  time kept between runs is stored in the document by the script, D62.)
 - Format knowledge in the host (D10).
 - Asking the user anything.
 
@@ -238,7 +308,7 @@ Options:
 """
 
 def main(ctx, docs: list) -> None:            # annotations are optional
-    ctx.require(2)                             # reads the link targets
+    ctx.require(level=2)                       # reads the link targets
     ctx.accept("UTF-8")
     ctx.option("fix-case", False)              # asked for, so not "unknown"
     for doc in docs:

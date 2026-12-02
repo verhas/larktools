@@ -6,8 +6,9 @@ changing the lines it found and joining all lines again, so everything else stay
 Work on lines: `lines = doc.lines` and `"\n".join(lines)` round-trip exactly (larktools gives `\n`
 line endings and restores CRLF on write, D43).
 
-Covered: ATX headings (`## Title`), fenced code blocks (``` and ~~~), GFM pipe tables. Not covered:
-setext headings, indented code blocks, HTML blocks.
+Covered: ATX headings (`## Title`), fenced code blocks (``` and ~~~), GFM pipe tables, YAML front
+matter, and the stored generation time (D62, D64). Not covered: setext headings, indented code blocks,
+HTML blocks.
 """
 
 def fence_mask(lines):
@@ -141,3 +142,48 @@ def tables(lines):
         result.append(struct(start = i, end = end, alignments = aligns))
         i = end
     return result
+
+def front_matter_span(lines):
+    """The YAML front matter as (first, end): the line index of the opening `---` and the index after
+    the closing `---` (or `...`); None if the document has no front matter."""
+    if len(lines) == 0 or lines[0].rstrip() != "---":
+        return None
+    for i in range(1, len(lines)):
+        if lines[i].rstrip() in ("---", "..."):
+            return (0, i + 1)
+    return None
+
+def front_matter(text):
+    """The front matter decoded as YAML: a dict, empty if there is none."""
+    lines = text.split("\n")
+    span = front_matter_span(lines)
+    if span == None:
+        return {}
+    data = yaml.decode("\n".join(lines[span[0] + 1:span[1] - 1]))
+    return data if data != None else {}
+
+def set_front_matter(text, key, value):
+    """`text` with the top-level front matter `key` set to the string `value`, written in double
+    quotes. An existing one-line `key:` is replaced; otherwise the key is added at the end of the front
+    matter, which is created if there is none. Only `key`'s line changes."""
+    line = key + ": " + json.encode(value)
+    lines = text.split("\n")
+    span = front_matter_span(lines)
+    if span == None:
+        return "\n".join(["---", line, "---"] + lines)
+    for i in range(span[0] + 1, span[1] - 1):
+        if lines[i].startswith(key + ":"):
+            lines[i] = line
+            return "\n".join(lines)
+    return "\n".join(lines[:span[1] - 1] + [line] + lines[span[1] - 1:])
+
+def time_generated(ctx, doc):
+    """When the document's content was generated: the front matter key `generated`, an RFC 3339
+    time, or None. A command uses it with `load("markdown.star", "time_generated")` (D62) and stores
+    the time with `set_front_matter(new, "generated", ctx.now.iso())`."""
+    value = front_matter(doc.text).get("generated")
+    if value == None:
+        return None
+    if type(value) != "string":
+        fail(doc.path + ": front matter `generated` is not a string")
+    return time.parse(value)

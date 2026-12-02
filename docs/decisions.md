@@ -79,6 +79,8 @@ following marklark's `RELEASING.md`.
 
 ## D12. The level is checked by an API call, not declared (2026-12-02)
 
+> The call is now `ctx.require(level=2)`, named arguments only (D59).
+
 A script does not declare a level. It asks for one at run time (e.g. `ctx.require(2)`), usually at the
 start, and fails with "rerun with -a2" if the user did not grant it. Level-2/3 functions called without
 the level fail the same way.
@@ -270,6 +272,8 @@ the script's handling of every document explicit and catches forgotten documents
 
 ## D45. Typed options; unknown options are errors (2026-12-02)
 
+> Without a default the option is mandatory (D58).
+
 `ctx.option(name, default)` converts to the type of `default` with uniform error messages. An option
 given on the command line that the script never asked for is an error at the end; nothing is written.
 
@@ -310,6 +314,8 @@ Type annotations (allowed, not required), `struct`, `record`, `enum`, `set`, `ma
 
 ## D52. API version: `ctx.api`, `ctx.require_api(n)`; `ctx.command` (2026-12-02)
 
+> `ctx.require_api(n)` is replaced by `ctx.require(api=n)` (D59).
+
 *Reasoning*: Starlark has no `try`, so a version number is the only way for a script to adapt to, or
 refuse, an older larktools.
 
@@ -319,6 +325,9 @@ Character loops that are slow in pure Starlark on large documents get host helpe
 module from the first version, rather than after measuring.
 
 ## D54. Deterministic except one clock reading per run (2026-12-02)
+
+> Revised: `ctx.now` is a field (D60); the second paragraph (the script compares and keeps the old
+> timestamp) is superseded by D62–D64: `--check` replays the run at the document's stored time.
 
 A script's result depends only on its inputs (documents, readable files, options) and on **one clock
 reading**, taken when the run starts: `ctx.now()` returns that same instant on every call, in UTC and
@@ -369,3 +378,87 @@ an unknown option) writes nothing, `--partial` or not: its documents' state is u
 *Reasoning*: all-or-nothing is the safe default (a half-applied renumbering of a book is worse than
 none); a fixer over many independent files may still want the good ones written, and asks for it.
 Refines D26 and D46.
+
+## D58. An option without a default is mandatory (2026-12-02)
+
+`ctx.option(name)` without a default makes `--name=value` mandatory: if it is missing, the script stops
+with "`<command>`: `--name` is required" and nothing is written. The value is a `str`; the named-only
+argument `type` (`int`, `bool`, `list`) converts it as a default of that type would (D45). Bare
+`--name` with no value is an error for a mandatory option unless `type = bool`.
+
+*Reasoning*: a missing default already says "there is no sensible value"; a separate call to declare
+mandatory options would be ceremony, and the error message stays uniform.
+
+## D59. `ctx.require(level=n, api=n)`, named arguments only (2026-12-02)
+
+One call checks both: `ctx.require(level=2)`, `ctx.require(api=2)`, `ctx.require(level=2, api=2)`.
+Positional arguments are an error. `ctx.require_api` is gone. Refines D12 and D52.
+
+*Reasoning*: `ctx.require(2)` did not say what 2 is; with named arguments the call reads as what it
+checks, and one function covers both checks.
+
+## D60. `ctx.now` is a read-only field; Windows file time; sub-second precision (2026-12-02)
+
+`ctx.now` is the run's time: the system clock when the run started, or the time given by `--now` or
+`SOURCE_DATE_EPOCH`. It has the same value throughout the run (under `--check`, see D63). It is a field,
+not a method, because it is one fixed value. A time value has `t.epoch` (seconds since 1970-01-01 UTC)
+and `t.filetime` (100 ns steps since 1601-01-01 UTC, the Windows `FILETIME`), so the clock is read with
+sub-second precision. `time.parse(s)` makes a time value from RFC 3339 text, for `time_generated` (D62).
+
+*Reasoning*: a method suggested that each call reads the clock. `filetime` was asked for; it needs
+precision below a second to mean anything.
+
+## D61. `=` is needed for script options only (2026-12-02)
+
+larktools' own options take their value either way, `--now TIME` or `--now=TIME`; the documentation
+writes `--now TIME`. Script options need `--name=value`, because larktools cannot know whether a
+script option takes a value (D18).
+
+*Reasoning*: larktools' own options are declared, so the parser knows which take a value. Writing them
+without `=` also makes the two kinds look different on a command line.
+
+## D62. `time_generated(ctx, doc)` and `doc.time` (2026-12-02)
+
+A command may define `def time_generated(ctx, doc)` next to `main`. It returns the time the document's
+content was last generated, as stored by the command in the document itself (or elsewhere: hence
+`ctx`), or `None`. If it is defined, larktools calls it for every document before running `main`;
+`doc.time` is the result, and `None` if it returned `None` or is not defined. It may read the document
+and, with the level granted, other files; it must not finish the document.
+
+A library provides it for a format: a command takes it with an explicit
+`load("markdown.star", "time_generated")`, which puts the function into the command's namespace as if
+defined there. There is no wildcard load.
+
+*Reasoning*: the time belongs to the document's content, and only the format knows where it is stored
+(D10), so the script reads it. Many commands of one format share the reader, so it lives in the
+format's library and costs a command one line. An explicit load, not a wildcard: larktools looks for
+the function by its name, so with a wildcard a library gaining a `time_generated` would silently change
+every command that imports it.
+
+## D63. `--check` replays at the stored time; apply and `--diff` do not (2026-12-02)
+
+With `--check`, `ctx.now` is the document's stored time (`doc.time`), so the run reproduces the
+document exactly if no input changed; larktools compares the whole proposed content. A document with
+no stored time is checked with the run's time (the clock, `--now` or `SOURCE_DATE_EPOCH`).
+[proposed] When documents have different stored times, larktools runs `main` once per distinct time
+and judges each document only in the run with its own time; messages about a document come from that
+run. If the first run never reads `ctx.now`, the others are skipped, as they would be identical.
+
+Apply and `--diff` run once, with the run's time. Whether to change the stored time is the script's
+decision: it has `doc.time` to compare with, and usually writes `ctx.now` only when the content around
+it changed. `--now TIME` replaces only the clock; it never overrides a stored time in `--check`.
+
+*Reasoning*: larktools cannot tell a content change from a time change, and in general neither can the
+script (the time may be spread around the document or mixed into computed text). Replaying with the
+old time can: equal output means nothing but the clock moved. Apply and `--diff` need no replay: they
+produce the document as of now. Supersedes the second paragraph of D54.
+
+## D64. `markdown.star` reads and writes the time in the front matter (2026-12-02)
+
+The example library provides `time_generated(ctx, doc)`, reading a `generated` key from the YAML front
+matter, and helpers to read the front matter and to set one key in it (adding the front matter if
+there is none), so a command stores `ctx.now` with one call. [proposed] The key is `generated`, the
+value an RFC 3339 string in double quotes; a command wanting another key defines its own
+`time_generated` with the library's reader. The `stamp.star` example is removed.
+
+*Reasoning*: front matter is where Markdown keeps metadata; the host still knows no Markdown (D10).

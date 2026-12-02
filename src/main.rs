@@ -35,7 +35,8 @@ struct Cli {
     /// Never write a .bak copy.
     #[arg(long)]
     no_bak: bool,
-    /// Fix the run's clock (ctx.now()) to an RFC 3339 time; SOURCE_DATE_EPOCH does the same.
+    /// Set the run's time (ctx.now) to an RFC 3339 time instead of the clock; SOURCE_DATE_EPOCH
+    /// does the same. Under --check, stored document times still win.
     #[arg(long, value_name = "TIME")]
     now: Option<String>,
     /// Package operations act on the user directory (~/.larktools) instead of the project.

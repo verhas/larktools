@@ -28,7 +28,7 @@ format (D10).
 ### 3.1 Synopsis [decided] (D16, D18, D24)
 
 ```text
-larktools [-a1|-a2|-a3] [--diff|--check] [--bak|--no-bak] [--partial] [--now=TIME] COMMAND [SCRIPT-OPTION]... [--] [DOCUMENT]...
+larktools [-a1|-a2|-a3] [--diff|--check] [--bak|--no-bak] [--partial] [--now TIME] COMMAND [SCRIPT-OPTION]... [--] [DOCUMENT]...
 larktools [-g] -i URL [--branch=B | --tag=T | --commit=SHA] [--name=N]   install a package
 larktools [-g] -u [PACKAGE]... [--branch=B | --tag=T | --commit=SHA]     update packages
 larktools [-g] --uninstall PACKAGE
@@ -39,15 +39,18 @@ larktools -V
 larktools --mcp [-a1|-a2|-a3]    MCP server on stdio
 ```
 
-larktools' own options come **before** `COMMAND`. After it, `--key=value` is a string option and a bare
-`--key` a boolean option for the script; `--` ends the options; everything else is a document (D18).
+larktools' own options come **before** `COMMAND`; those with a value take it as `--now TIME` or
+`--now=TIME` (D61). After it, `--key=value` is a string option and a bare `--key` a boolean option for
+the script (here `=` is required); `--` ends the options; everything else is a document (D18).
 Options need no declaration.
 
 ### 3.2 Modes [decided] (D16)
 
 - default: apply the changes;
 - `--diff`: print a unified diff of every changed document to stdout, write nothing;
-- `--check`: write nothing, exit 1 if any document would change.
+- `--check`: write nothing, exit 1 if any document would change. The run replays each document at its
+  stored generation time, so a document whose inputs did not change is up to date even if it shows a
+  time (D63).
 - `--partial`: when some documents failed, still write the proposals of the others (D57).
 
 ### 3.3 Documents [decided] (D19, D22, D40)
@@ -115,7 +118,7 @@ line is its `-l` summary. A command without a docstring is listed with an empty 
 
 Starlark via `starlark-rust`, the same pinned version and dialect as marklark (extended dialect, no
 `while`), with type annotations, `struct`, `record`, `enum`, `set`, `map`, `filter`, `partial`. No I/O,
-environment or network except through the API; one clock reading per run, `ctx.now()` (D54). No step limit for now (D30).
+environment or network except through the API; the time is one value per run, `ctx.now` (D54, D60). No step limit for now (D30).
 
 ### 5.2 The API [decided] (D8, D41–D53)
 
@@ -127,12 +130,15 @@ The full reference is [api.md](api.md). In short:
 - Every document is finished exactly once: `doc.propose(content)`, `doc.checked()` or
   `doc.failed(message)`; a finished document cannot be used again, and an unfinished one is an error
   (D44, D55, D56). Messages about a file are its methods: `f.warn`, `f.error` (D55).
-- `ctx.option(name, default)` gives typed options; unknown options are errors (D45).
-- `ctx.now()`: one clock reading per run, UTC and local with time zone; `--now` / `SOURCE_DATE_EPOCH` fix it (D54).
-- `ctx.warn`, `ctx.error` for messages about no file (D46), `ctx.require(level)`, `ctx.accept("UTF-8")`,
-  `ctx.api` / `ctx.require_api(n)`, `ctx.command` (D52).
+- `ctx.option(name, default)` gives typed options; without a default the option is mandatory; unknown
+  options are errors (D45, D58).
+- `ctx.now`: the run's time, UTC and local with time zone; `--now` / `SOURCE_DATE_EPOCH` fix it (D60).
+- An optional `def time_generated(ctx, doc)`, defined or loaded from a library, reads the time a
+  document's content was generated (`doc.time`); `--check` replays at that time (D62, D63).
+- `ctx.warn`, `ctx.error` for messages about no file (D46), `ctx.require(level=n, api=n)` (D59),
+  `ctx.accept("UTF-8")`, `ctx.api`, `ctx.command` (D52).
 - Host modules: `re` (Python names, Rust syntax, D47), `text` (width, padding, normalisation, hot-loop
-  helpers, D48, D53), `json`, `toml`/`yaml` decode (D49), `path`, `hash` (D50).
+  helpers, D48, D53), `json`, `toml`/`yaml` decode (D49), `path`, `hash` (D50), `time.parse` (D60).
 - A failed document does not stop the run. If any document failed or `ctx.error` was called, nothing
   is written, unless `--partial` writes the documents that did not fail; a script that stops writes
   nothing (D26, D57).
