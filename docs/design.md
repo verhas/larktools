@@ -21,7 +21,7 @@ user-managed Starlark script**; larktools is the sandboxed runner that applies w
 3. **Least privilege, granted only by the user on the command line** (D4, D12): three read levels,
    writes only to argument documents (D13), secrets never exist (D5, D22).
 4. **Hermetic Starlark** (`starlark-rust`, as pinned in marklark) with generic host functions: regex,
-   display width, json/toml/yaml, paths (D20).
+   display width, json/toml/yaml/xml, paths (D20).
 5. **Shareable scripts**: packages from git, project scope by default (D28).
 6. **Usable by agents**: MCP server, docstring as tool description (D25, D31).
 7. **Same shape as marklark** (D11, D29, D33).

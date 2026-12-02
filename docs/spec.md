@@ -138,7 +138,7 @@ The full reference is [api.md](api.md). In short:
 - `ctx.warn`, `ctx.error` for messages about no file (D46), `ctx.require(level=n, api=n)` (D59),
   `ctx.accept("UTF-8")`, `ctx.api`, `ctx.command` (D52).
 - Host modules: `re` (Python names, Rust syntax, D47), `text` (width, padding, normalisation, hot-loop
-  helpers, D48, D53), `json`, `toml`/`yaml` decode (D49), `path`, `hash` (D50), `time.parse` (D60).
+  helpers, D48, D53), `json`, `toml`/`yaml`/`xml` decode (D49, D65), `path`, `hash` (D50), `time.parse` (D60).
 - A failed document does not stop the run. If any document failed or `ctx.error` was called, nothing
   is written, unless `--partial` writes the documents that did not fail; a script that stops writes
   nothing (D26, D57).

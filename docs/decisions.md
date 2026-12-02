@@ -301,6 +301,8 @@ in Starlark (D53).
 
 ## D49. Data formats: JSON both ways, TOML and YAML decode only (2026-12-02)
 
+> XML decode added in D65.
+
 *Reasoning*: encoding would drop comments and layout; scripts edit such documents as text.
 
 ## D50. `hash` module (2026-12-02)
@@ -440,7 +442,7 @@ every command that imports it.
 With `--check`, `ctx.now` is the document's stored time (`doc.time`), so the run reproduces the
 document exactly if no input changed; larktools compares the whole proposed content. A document with
 no stored time is checked with the run's time (the clock, `--now` or `SOURCE_DATE_EPOCH`).
-[proposed] When documents have different stored times, larktools runs `main` once per distinct time
+When documents have different stored times, larktools runs `main` once per distinct time
 and judges each document only in the run with its own time; messages about a document come from that
 run. If the first run never reads `ctx.now`, the others are skipped, as they would be identical.
 
@@ -462,3 +464,27 @@ value an RFC 3339 string in double quotes; a command wanting another key defines
 `time_generated` with the library's reader. The `stamp.star` example is removed.
 
 *Reasoning*: front matter is where Markdown keeps metadata; the host still knows no Markdown (D10).
+
+## D65. `xml.decode`, with marklark's conventions (2026-12-02)
+
+`xml.decode(s, xmlns=None)` joins the decode-only formats of D49. The result follows marklark's
+`xml()`: wrapped in the root element's name, attributes as `@name`, text as `_text` or the element
+itself, repeated elements as lists, namespaces stripped unless mapped by `xmlns` (then `name_local`),
+key clashes an error, DTDs refused. No encoder.
+
+*Reasoning*: project files a script reads are often XML (`pom.xml`, `.csproj`); D49 left it out by
+omission. The same conventions as marklark (D29) let a user move code between a CODE block and a
+command, and decode-only follows D49's reasoning.
+
+## D66. Proposed API details accepted (2026-12-02)
+
+Accepted as written in api.md: the `TZ` override of the local time zone; one `--check` run per
+distinct stored time, judging each document in its own run (D63); `list` and `None` option defaults;
+`ctx.error` blocks writing even with `--partial`; `text.leading` and `text.split_unescaped`; more
+format-neutral hot-loop helpers as libraries need them; `pprint` and `debug`; the `digits`
+argument of `t.iso`; reading `ctx.options` marks every option as used.
+
+An unread option is reported as unknown (D45), but the message must not claim a misspelling: a valid
+option can go unread because another option given makes it pointless. The message is "`--start` was not used by
+`number` (misspelled, or not valid with the other options given)". Scripts are advised to read all
+options first and reject such combinations themselves (api.md §5).

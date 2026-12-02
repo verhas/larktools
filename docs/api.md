@@ -1,8 +1,7 @@
 # Script API
 
-The functions and objects a command script can use. Items with a `D` number are decided
-([decisions.md](decisions.md)); items marked **[proposed]** are details filled in by the author, open
-for review. Spec §5 summarises this file.
+The functions and objects a command script can use. Everything here is decided; the `D` numbers point
+to the reasoning in [decisions.md](decisions.md). Spec §5 summarises this file.
 
 ## 1. Principles
 
@@ -122,10 +121,10 @@ document's stored time instead (below).
 | `t.filetime` | 100 ns steps since 1601-01-01 UTC, the Windows `FILETIME` (int) |
 | `t.utc`, `t.local` | broken-down time: `year`, `month`, `day`, `hour`, `minute`, `second`, `nanosecond`, `weekday` (0 = Monday), `offset` (`"+01:00"`, `"+00:00"` for UTC), `zone` (IANA name such as `"Europe/Budapest"` when known, `"UTC"`) |
 | `t.format(fmt, tz="local")` | `strftime`-style formatting (`%Y-%m-%d %H:%M:%S %z`, `%Z`, …); `tz` is `"local"` or `"utc"` |
-| `t.iso(tz="local", digits=0)` | RFC 3339: `2026-12-02T13:42:05+01:00`, or `…Z` for UTC; `digits` fractional-second digits [proposed] |
+| `t.iso(tz="local", digits=0)` | RFC 3339: `2026-12-02T13:42:05+01:00`, or `…Z` for UTC; `digits` fractional-second digits |
 | `time.parse(s)` | a time value from RFC 3339 text; fails on anything else (D60) |
 
-[proposed] The local time zone is the system's; the `TZ` environment variable overrides it (tests set
+The local time zone is the system's; the `TZ` environment variable overrides it (tests set
 `TZ=UTC` together with `--now`).
 
 **Stored times and `--check`** (D62, D63). A document that shows when its content was generated
@@ -141,7 +140,7 @@ included, whatever the script did with the time. A document with no stored time 
 the current time, so if the script writes one, the document shows as out of date. `--now TIME`
 replaces the clock only, never a stored time.
 
-[proposed] **Several stored times.** `ctx.now` has one value per run, so `main` runs once per distinct
+**Several stored times** (D63). `ctx.now` has one value per run, so `main` runs once per distinct
 stored time, plus once at the current time if a document has none. Every run gets all documents in
 `docs`, because a command may carry state from one document to the next (`number` does); each
 document is **judged** only in the run with its own time. For
@@ -199,16 +198,32 @@ the replay at the stored time gives the same text, and a changed price gives a d
 | `bool` | `True` | `true` / `false`, else error | `default` |
 | `int` | error | parsed, else error "`--name`: not a number" | `default` |
 | `str` | error | `value` | `default` |
-| `list` [proposed] | error | `value` split at `,` | `default` |
-| `None` [proposed] | `True` | `value` as `str` | `None` |
+| `list` | error | `value` split at `,` | `default` |
+| `None` | `True` | `value` as `str` | `None` |
 
 `ctx.option(name)` without a default makes the option mandatory (D58): if it is missing, the script
 stops with "`--name` is required". The value is a `str`; `ctx.option(name, type=int)` (also `bool`,
 `list`) converts it as the table does. Only `type=bool` accepts a bare `--name`.
 
 An option given on the command line that the script never asked for with `ctx.option` is an error
-when `main` returns ("unknown option `--widht`"); nothing is written. [proposed] Reading `ctx.options`
+when `main` returns, such as `--widht` for `--width`; nothing is written. Reading `ctx.options`
 marks every option as asked for: a script that does so checks names itself.
+
+"Unknown" means "not read by this run", not only "misspelled". A valid option can go unread because
+another option makes it pointless. If `number` read `--start` only when not removing numbers,
+`larktools number --remove --start=3 docs/*.md` would stop with an unknown-option error, although
+`--start` is one of its options. The message therefore says what larktools knows:
+"`--start` was not used by `number` (misspelled, or not valid with the other options given)". A
+script gives a clearer message by reading every option at the start and rejecting the combination
+itself:
+
+```python
+remove = ctx.option("remove", False)
+start = ctx.option("start", None)          # None: not given
+if remove and start != None:
+    fail("--start cannot be used with --remove")
+start = int(start) if start != None else 1
+```
 
 ## 6. Messages and failures (D36, D46, D55–D57)
 
@@ -227,7 +242,7 @@ marks every option as asked for: a script that does so checks names itself.
 | the script stopped: `fail()`, runtime error, level not granted, unknown option, unfinished document | nothing written | nothing written | 2 |
 
 The script always runs to the end of `main` unless it stops, so one run reports every failed document.
-[proposed] `ctx.error` blocks writing even with `--partial`, as it belongs to no document.
+`ctx.error` blocks writing even with `--partial`, as it belongs to no document.
 
 ## 7. Host modules
 
@@ -258,14 +273,29 @@ per run.
 | `text.width(s)` | display columns: East Asian wide and emoji 2, combining marks 0 |
 | `text.pad(s, width, align="left")` | pad with spaces to `width` columns; `"left"`, `"right"`, `"center"` |
 | `text.normalize(s, form="NFC")` | Unicode normalisation: `NFC`, `NFD`, `NFKC`, `NFKD` |
-| `text.leading(s, chars=" ")` [proposed] | how many characters at the start of `s` are in `chars` (indentation, `#` runs, fence runs) |
-| `text.split_unescaped(s, sep, escape="\\")` [proposed] | split at `sep` not preceded by `escape`; escapes are kept (table rows) |
+| `text.leading(s, chars=" ")` | how many characters at the start of `s` are in `chars` (indentation, `#` runs, fence runs) |
+| `text.split_unescaped(s, sep, escape="\\")` | split at `sep` not preceded by `escape`; escapes are kept (table rows) |
 
-[proposed] More hot-loop helpers are added when a library needs them; each must be format-neutral.
+More hot-loop helpers are added when a library needs them; each must be format-neutral.
 
-### 7.3 Data formats (D49)
+### 7.3 Data formats (D49, D65)
 
-`json.encode(v)`, `json.decode(s)`; `toml.decode(s)`; `yaml.decode(s)`.
+`json.encode(v)`, `json.decode(s)`; `toml.decode(s)`; `yaml.decode(s)`; `xml.decode(s, xmlns=None)`.
+They take text, not paths: `toml.decode(doc.file("//Cargo.toml").text)`. TOML dates and times become
+strings.
+
+`xml.decode` follows marklark's `xml()` (and mdship IMPORT):
+
+- the result is wrapped in the root element's name: `xml.decode(pom)["project"]["version"]`;
+- attributes become keys `@name`;
+- an element with only text is that text; an element with text and attributes or children keeps the
+  text under `_text`; an empty element is an empty dict;
+- repeated child elements become a list (a single one is not a list);
+- namespaces are stripped. `xmlns` maps names to namespace URLs that are kept; their elements and
+  attributes become `name_local`: `xml.decode(pom, xmlns={"m": "http://maven.apache.org/POM/4.0.0"})`;
+- two names that would become the same key (`<a:id>` and `<b:id>`) are an error: map one of the
+  namespaces with `xmlns`;
+- XML with a DTD is refused.
 
 ### 7.4 `path`
 
@@ -286,7 +316,7 @@ There is no clock function: the only "now" is `ctx.now`.
 
 The extended dialect pinned in `src/lang.rs`, as in marklark: no `while`, top-level `for` allowed. On top
 of the standard library: type annotations (allowed, not required, checked at run time), `struct`,
-`record`, `enum`, `set`, `map`, `filter`, `partial`, `print` (stderr). [proposed] Also `pprint` and
+`record`, `enum`, `set`, `map`, `filter`, `partial`, `print` (stderr). Also `pprint` and
 `debug` (stderr). Not available: `breakpoint`, `call_stack`, internals. `load()`: D14, spec §4.4.
 
 ## 9. Deliberately absent
