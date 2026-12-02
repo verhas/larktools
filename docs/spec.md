@@ -28,7 +28,7 @@ format (D10).
 ### 3.1 Synopsis [decided] (D16, D18, D24)
 
 ```text
-larktools [-a1|-a2|-a3] [--diff|--check] [--bak|--no-bak] COMMAND [SCRIPT-OPTION]... [--] [DOCUMENT]...
+larktools [-a1|-a2|-a3] [--diff|--check] [--bak|--no-bak] [--now=TIME] COMMAND [SCRIPT-OPTION]... [--] [DOCUMENT]...
 larktools [-g] -i URL [--branch=B | --tag=T | --commit=SHA] [--name=N]   install a package
 larktools [-g] -u [PACKAGE]... [--branch=B | --tag=T | --commit=SHA]     update packages
 larktools [-g] --uninstall PACKAGE
@@ -65,7 +65,7 @@ Options need no declaration.
 ### 3.4 Filter mode [decided] (D23)
 
 `-` as the only document reads stdin and writes the result to stdout (unchanged input if the script
-replaces nothing). The document's directory, for relative paths, is the current directory. `--diff` and
+proposes no change). The document's directory, for relative paths, is the current directory. `--diff` and
 `--check` work as usual.
 
 ## 4. Commands, packages, libraries
@@ -110,68 +110,28 @@ line is its `-l` summary. A command without a docstring is listed with an empty 
 
 ## 5. Script API
 
-### 5.1 Language [decided] (D2 of marklark, D29) / dialect [proposed]
+### 5.1 Language [decided] (D51)
 
 Starlark via `starlark-rust`, the same pinned version and dialect as marklark (extended dialect, no
-`while`, `struct()` available). No I/O, time, environment or network except through the host functions
-below. No step limit for now (D30).
+`while`), with type annotations, `struct`, `record`, `enum`, `set`, `map`, `filter`, `partial`. No I/O,
+environment or network except through the API; one clock reading per run, `ctx.now()` (D54). No step limit for now (D30).
 
-### 5.2 Entry point [decided] (D8)
+### 5.2 The API [decided] (D8, D41–D53)
 
-```python
-def main(ctx, docs):
-    ...
-```
+The full reference is [api.md](api.md). In short:
 
-`main` is called once with all documents, in argument order. Changes are applied only if it returns
-without failing (D26).
-
-### 5.3 Documents [decided] (D19, D35) / fields [proposed]
-
-| Field | Meaning |
-|---|---|
-| `doc.path` | the path as given on the command line (`"-"` for stdin) |
-| `doc.root_path` | the root-relative path, `//docs/a.md` (`None` for stdin) |
-| `doc.text` | the content as `str`; **fails** if it is not valid UTF-8 |
-| `doc.bytes` | the content as `bytes`; always works |
-| `doc.is_text` | whether `doc.text` would work |
-| `doc.read(path)`, `doc.exists(path)` | level 2, relative to this document (§6.2) |
-| `doc.glob(pattern)` | level 3, relative to this document (§6.2) |
-
-[proposed] Line endings and BOM: `doc.text` has the BOM removed and `\r\n` turned into `\n`. When a
-`str` replacement is applied, the document's original convention is restored: CRLF if it used CRLF
-throughout, and the BOM if it had one. A document with mixed line endings is given unchanged (with
-`\r` visible). A `bytes` replacement is written as is.
-
-### 5.4 The context [decided] (D12, D17, D35) / signatures [proposed]
-
-| Function | Meaning |
-|---|---|
-| `ctx.options` | dict of script options: `str` values for `--key=value`, `True` for `--key` |
-| `ctx.level` | the granted level, 1–3 |
-| `ctx.require(n)` | fail with "rerun with -aN" unless level ≥ n |
-| `ctx.accept("UTF-8")` | fail unless every document is valid UTF-8 |
-| `ctx.replace(doc, content)` | propose `content` (`str` or `bytes`) as the document's new content; the last call per document wins |
-| `ctx.read(path)`, `ctx.exists(path)` | level 2; `path` must start with `//` |
-| `ctx.glob(pattern)` | level 3; `pattern` must start with `//`; returns sorted `//` paths |
-| `ctx.warn(message, doc=None, line=None)` | a warning on stderr, with `path:line` when given |
-
-`print` writes to stderr; `fail(message)` stops the script; nothing is written (D26, D36).
-
-Calling a level-2 or level-3 function without the level fails like `ctx.require` (D12).
-
-### 5.5 Host modules [decided] (D20) / signatures [proposed]
-
-All are pure functions: no file access.
-
-- `re` (Rust `regex` syntax): `re.search(pattern, s)` → `None` or a match; `re.find_all(pattern, s)` →
-  list of matches; `re.is_match(pattern, s)`; `re.sub(pattern, replacement, s, count=0)` (replacement uses
-  `$1` / `${name}`); `re.split(pattern, s)`; `re.escape(s)`. A match has `start`, `end` (character offsets,
-  consistent with Starlark string indexing), `text`, `groups` (list, `None` for unmatched), `named` (dict).
-- `display_width(s)`: terminal columns of `s` (East Asian wide and emoji count 2, combining marks 0).
-- `json.encode(v)`, `json.decode(s)`; `toml.decode(s)`; `yaml.decode(s)`.
-- `path.join(a, b, …)`, `path.dirname(p)`, `path.basename(p)`, `path.stem(p)`, `path.ext(p)`,
-  `path.normalize(p)`, `path.relative(target, start)`: lexical, `/`-separated on every OS.
+- `def main(ctx, docs)`, called once with all documents in argument order (D8).
+- Documents and other files are objects with `path`, `text` (normalised line endings, D43), `lines`,
+  `bytes`, and relative reads `file()`, `exists()` (level 2) and `glob()` (level 3) (D41, D42).
+- Every document is finished exactly once, with `ctx.propose(doc, content)` or `ctx.checked(doc)`;
+  a finished document cannot be used again, and an unfinished one is an error (D44).
+- `ctx.option(name, default)` gives typed options; unknown options are errors (D45).
+- `ctx.now()`: one clock reading per run, UTC and local with time zone; `--now` / `SOURCE_DATE_EPOCH` fix it (D54).
+- `ctx.warn`, `ctx.error` (collects, fails at the end, D46), `ctx.require(level)`, `ctx.accept("UTF-8")`,
+  `ctx.api` / `ctx.require_api(n)`, `ctx.command` (D52).
+- Host modules: `re` (Python names, Rust syntax, D47), `text` (width, padding, normalisation, hot-loop
+  helpers, D48, D53), `json`, `toml`/`yaml` decode (D49), `path`, `hash` (D50).
+- Changes are applied only if `main` returns successfully and no `ctx.error` was reported (D26, D46).
 
 ## 6. Access
 

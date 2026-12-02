@@ -11,8 +11,9 @@ larktools --check align-tables *.md # in CI: fail if a table is not aligned
 
 larktools has no document features of its own. Each command is a Starlark script in a `.larktools`
 directory, yours (`~/.larktools`), your project's (`<project>/.larktools`), or installed from git
-(`larktools -i <url>`). A script reads the documents it is given and proposes their new content;
-larktools applies it, atomically and only if the script succeeds, or shows a diff (`--diff`).
+(`larktools -i <url>`). A script reads the documents it is given and, for each, proposes new content
+or reports it checked; larktools applies the proposals, atomically and only if the script succeeds, or
+shows a diff (`--diff`).
 
 ```python
 """Upper-case every level-2 heading."""
@@ -20,11 +21,11 @@ larktools applies it, atomically and only if the script succeeds, or shows a dif
 def main(ctx, docs):
     ctx.accept("UTF-8")
     for doc in docs:
-        lines = doc.text.split("\n")
+        lines = doc.lines
         for i in range(len(lines)):
             if lines[i].startswith("## "):
                 lines[i] = lines[i].upper()
-        ctx.replace(doc, "\n".join(lines))
+        ctx.propose(doc, "\n".join(lines))
 ```
 
 Scripts are sandboxed. By default (`-a1`) a script sees only the documents named on the command line.

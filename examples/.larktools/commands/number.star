@@ -15,22 +15,12 @@ Access level 1: reads and changes only the documents given.
 
 load("markdown.star", "headings")
 
-def _int(ctx, name, value):
-    if not value.isdigit():
-        fail("--%s: not a number: %s" % (name, value))
-    return int(value)
-
-def _levels(ctx):
-    spec = ctx.options.get("levels", "2-6")
+def _levels(spec):
     parts = spec.split("-")
-    if len(parts) == 1:
-        lo = _int(ctx, "levels", parts[0])
-        hi = lo
-    elif len(parts) == 2:
-        lo = _int(ctx, "levels", parts[0])
-        hi = _int(ctx, "levels", parts[1])
-    else:
+    if len(parts) > 2 or not all([p.isdigit() for p in parts]):
         fail("--levels: expected N or N-M, got " + spec)
+    lo = int(parts[0])
+    hi = int(parts[-1])
     if lo < 1 or hi > 6 or lo > hi:
         fail("--levels: expected 1 <= N <= M <= 6, got " + spec)
     return lo, hi
@@ -39,10 +29,7 @@ def _is_number(word):
     """A heading number this command writes: digits separated and ended by dots."""
     if not word.endswith("."):
         return False
-    for part in word[:-1].split("."):
-        if not part.isdigit():
-            return False
-    return True
+    return all([part.isdigit() for part in word[:-1].split(".")])
 
 def strip_number(title):
     words = title.split(" ", 1)
@@ -52,17 +39,17 @@ def strip_number(title):
 
 def main(ctx, docs):
     ctx.accept("UTF-8")
-    lo, hi = _levels(ctx)
-    start = _int(ctx, "start", ctx.options.get("start", "1"))
-    remove = ctx.options.get("remove", False) == True
-    per_file = ctx.options.get("per-file", False) == True
+    lo, hi = _levels(ctx.option("levels", "2-6"))
+    start = ctx.option("start", 1)
+    remove = ctx.option("remove", False)
+    per_file = ctx.option("per-file", False)
     counters = [0] * (hi - lo + 1)
     counters[0] = start - 1
     for doc in docs:
         if per_file:
             counters = [0] * (hi - lo + 1)
             counters[0] = start - 1
-        lines = doc.text.split("\n")
+        lines = doc.lines
         for h in headings(lines):
             if h.level < lo or h.level > hi:
                 continue
@@ -78,4 +65,4 @@ def main(ctx, docs):
                 number = ".".join([str(c) for c in counters[:depth + 1]]) + "."
                 title = number + " " + title if title != "" else number
             lines[h.index] = " " * h.indent + "#" * h.level + " " + title
-        ctx.replace(doc, "\n".join(lines))
+        ctx.propose(doc, "\n".join(lines))

@@ -111,7 +111,7 @@ nothing and exits 1 if anything would change (for CI).
 
 ## D17. Result API: `ctx.replace(doc, text)` (2026-12-02)
 
-Any number of calls; the last one per document wins.
+*Superseded by D44*: the call is `ctx.propose`, once per document.
 
 ## D18. Script options: `--key=value` and bare `--flag` (2026-12-02)
 
@@ -234,3 +234,103 @@ Both are supported; the user chooses at install time and can change the choice l
 larktools' own glob expansion (Windows arguments, `ctx.glob`) follows Unix shell syntax and semantics,
 and skips gitignored and secret files. A Unix shell does not skip them; a gitignored file passed by
 the shell is accepted (D22), a secret never is (D5).
+
+## D41. Files are objects; relative reads hang off the file (2026-12-02)
+
+`doc.file(path)` returns a lazy, read-only file object with the same members as a document (`text`,
+`bytes`, `path`, …), relative to that document's directory (D34); `ctx.file("//…")` takes root paths
+only. `glob` returns file objects too.
+
+*Reasoning*: one shape for everything; the caller chooses text or bytes; the relative base is explicit.
+
+## D42. A missing file fails; `exists()` checks (2026-12-02)
+
+`f.file(path)` stops the script if the file does not exist (or is a secret, which looks the same,
+D5). `f.exists(path)` is for scripts that expect absence.
+
+*Reasoning*: a reference to nothing is an error, never silently empty (mdship lesson).
+
+## D43. Line endings and BOM: normalised in `text`, restored on write (2026-12-02)
+
+`text` has no BOM and `\n` line endings; a `str` result is written back with the document's CRLF (if
+used throughout) and BOM. Mixed endings are not normalised. `bytes` is always raw.
+
+## D44. A document is finished by `ctx.propose` or `ctx.checked`, exactly once (2026-12-02)
+
+`ctx.propose(doc, content)` gives the command's new content for the document; `ctx.checked(doc)` says
+the command looked at it and proposes no change. Each document must be finished exactly once: using a
+finished document in any way (its content, its relative reads, a second `propose`/`checked`) is an
+error, and a document neither proposed nor checked when `main` returns is an error ("what did the
+command do with it?"). Supersedes D17.
+
+*Reasoning*: the name says what the command produces, not what larktools does with the file
+(interface, not implementation): under `--diff` and `--check` nothing is replaced. Finishing makes
+the script's handling of every document explicit and catches forgotten documents and stale reads.
+
+## D45. Typed options; unknown options are errors (2026-12-02)
+
+`ctx.option(name, default)` converts to the type of `default` with uniform error messages. An option
+given on the command line that the script never asked for is an error at the end; nothing is written.
+
+*Reasoning*: keeps D18 (no declarations) and still catches typos like `--widht=80`.
+
+## D46. `ctx.error` collects errors (2026-12-02)
+
+`ctx.error(message, file, line)` reports and lets the script continue; at the end nothing is written
+and the exit code is 2. `fail()` still stops at once.
+
+*Reasoning*: lint-like commands report every problem in one run.
+
+## D47. `re`: Python names and semantics, Rust regex syntax (2026-12-02)
+
+`re.search`, `match`, `fullmatch`, `finditer`, `findall`, `sub` (string or function replacement),
+`split`, `escape`; match objects with `group`, `groups`, `groupdict`, `start`, `end`, `span`.
+
+*Reasoning*: agents write Python fluently; Rust regex has no back-references or look-around but runs
+in linear time, so no pattern can hang a run.
+
+## D48. `text` module (2026-12-02)
+
+`text.width` (display columns), `text.pad`, `text.normalize`, plus host helpers for loops that are slow
+in Starlark (D53).
+
+## D49. Data formats: JSON both ways, TOML and YAML decode only (2026-12-02)
+
+*Reasoning*: encoding would drop comments and layout; scripts edit such documents as text.
+
+## D50. `hash` module (2026-12-02)
+
+`hash.sha256`, `hash.blake3` on `str` or `bytes`, hex result.
+
+## D51. Starlark extras (2026-12-02)
+
+Type annotations (allowed, not required), `struct`, `record`, `enum`, `set`, `map`, `filter`,
+`partial`; `print` to stderr (D36).
+
+## D52. API version: `ctx.api`, `ctx.require_api(n)`; `ctx.command` (2026-12-02)
+
+*Reasoning*: Starlark has no `try`, so a version number is the only way for a script to adapt to, or
+refuse, an older larktools.
+
+## D53. Host helpers for hot loops now (2026-12-02)
+
+Character loops that are slow in pure Starlark on large documents get host helpers in the `text`
+module from the first version, rather than after measuring.
+
+## D54. Deterministic except one clock reading per run (2026-12-02)
+
+A script's result depends only on its inputs (documents, readable files, options) and on **one clock
+reading**, taken when the run starts: `ctx.now()` returns that same instant on every call, in UTC and
+in local time with its time zone. `--now=<time>` or the `SOURCE_DATE_EPOCH` environment variable fixes
+the instant (tests, reproducible builds). Randomness and environment variables stay out.
+
+A command that records a time ("information was fetched 2026-12-02 13:42") updates it only when the
+rest of the document changed: it builds the new content with the old timestamp in place, compares,
+and then either finishes the document with `ctx.checked` or puts in the new time and proposes. larktools
+does not know which characters are the time; the script does, because it wrote them. A library helper
+does this in one call.
+
+*Reasoning*: documents legitimately show when their content was taken from a project file ("fetched":
+read at level 2 and copied in). Full determinism ruled that out; it protected `--check`, idempotence,
+golden-file tests and clean diffs, and the pattern above keeps all four: the timestamp only moves when
+the content does, and tests fix the clock. Supersedes "pure and deterministic" in api.md §1.

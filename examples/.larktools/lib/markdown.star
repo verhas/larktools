@@ -3,30 +3,12 @@
 The host knows no Markdown (D10). These helpers only locate things; a script builds the new text by
 changing the lines it found and joining all lines again, so everything else stays byte-identical.
 
-Work on lines: `lines = doc.text.split("\n")` and `"\n".join(lines)` round-trip exactly (larktools
-gives `\n` line endings and restores CRLF on write).
+Work on lines: `lines = doc.lines` and `"\n".join(lines)` round-trip exactly (larktools gives `\n`
+line endings and restores CRLF on write, D43).
 
 Covered: ATX headings (`## Title`), fenced code blocks (``` and ~~~), GFM pipe tables. Not covered:
 setext headings, indented code blocks, HTML blocks.
 """
-
-def _indent(line):
-    """Number of leading spaces."""
-    n = 0
-    for i in range(len(line)):
-        if line[i] != " ":
-            return n
-        n += 1
-    return n
-
-def _run(s, ch):
-    """Length of the run of `ch` at the start of `s`."""
-    n = 0
-    for i in range(len(s)):
-        if s[i] != ch:
-            return n
-        n += 1
-    return n
 
 def fence_mask(lines):
     """A list of booleans, True for each line that is a fence line or inside a fenced code block.
@@ -37,18 +19,18 @@ def fence_mask(lines):
     fence_char = None
     fence_len = 0
     for line in lines:
-        indent = _indent(line)
+        indent = text.leading(line, " ")
         rest = line[indent:]
         if fence_char == None:
             if indent < 4 and (rest.startswith("```") or rest.startswith("~~~")):
                 fence_char = rest[0]
-                fence_len = _run(rest, fence_char)
+                fence_len = text.leading(rest, fence_char)
                 mask.append(True)
             else:
                 mask.append(False)
         else:
             mask.append(True)
-            if indent < 4 and _run(rest, fence_char) >= fence_len and rest.strip(fence_char).strip() == "":
+            if indent < 4 and text.leading(rest, fence_char) >= fence_len and rest.strip(fence_char).strip() == "":
                 fence_char = None
     return mask
 
@@ -57,11 +39,11 @@ def heading(line):
 
     `title` is the text without the opening `#`s and without an optional closing sequence.
     """
-    indent = _indent(line)
+    indent = text.leading(line, " ")
     if indent >= 4:
         return None
     rest = line[indent:]
-    level = _run(rest, "#")
+    level = text.leading(rest, "#")
     if level < 1 or level > 6:
         return None
     after = rest[level:]
@@ -100,24 +82,7 @@ def split_row(line):
         s = s[1:]
     if s.endswith("|") and not s.endswith("\\|"):
         s = s[:-1]
-    cells = []
-    cell = ""
-    escaped = False
-    for i in range(len(s)):
-        c = s[i]
-        if escaped:
-            cell += c
-            escaped = False
-        elif c == "\\":
-            cell += c
-            escaped = True
-        elif c == "|":
-            cells.append(cell.strip())
-            cell = ""
-        else:
-            cell += c
-    cells.append(cell.strip())
-    return cells
+    return [cell.strip() for cell in text.split_unescaped(s, "|")]
 
 def delimiter_alignments(line):
     """For a table delimiter row (`|:--|--:|`), the alignment of each column ("left", "right",

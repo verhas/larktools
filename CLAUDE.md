@@ -32,7 +32,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 ## Next steps
 
 1. The owner reviews the [proposed] parts of the spec and §13.
-2. Implement in this order: lookup and config → Starlark runner with level 1, `ctx.replace`,
+2. Implement in this order: lookup and config → Starlark runner with level 1, `ctx.propose`/`checked`,
    apply/`--diff`/`--check` (the examples must pass) → levels 2–3 → filter mode → `-i`/`-u` → MCP.
 
 ## Conventions for this repository
