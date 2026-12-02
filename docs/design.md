@@ -51,7 +51,7 @@ is listed in spec §13 and in its **[proposed]** sections.
 ## 5. Path to the first line of Rust
 
 1. ~~Settle the blocking questions~~ (D1–D33), ~~the spec details~~ (D34–D40).
-2. Reserve `larktools 0.0.0` on crates.io (D33): the placeholder crate is prepared; the owner publishes it.
+2. ~~Reserve `larktools 0.0.0` on crates.io~~ (D33, published 2026-12-02).
 3. ~~`git init`, `CLAUDE.md`, `README.md`, `docs/spec.md`~~.
 4. ~~Acceptance scripts~~: `examples/.larktools/` (`number`, `align-tables`, `markdown.star`) with
    expected outputs, verified under marklark's Starlark interpreter.

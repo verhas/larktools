@@ -15,7 +15,8 @@ other call says "not implemented yet". `src/lang.rs` pins the Starlark dialect (
 that the examples parse; `src/exit.rs` holds the exit codes. The release setup is copied from marklark
 (`.github/workflows/release.yml`, `.github/scripts/macos-sign.sh`, `npm/`, `pyproject.toml`,
 [RELEASING.md](RELEASING.md), [INSTALL.md](INSTALL.md)); its one-time setup (tokens, trusted
-publishers, a new signing certificate) is not done. The repository is public (github.com/verhas/larktools). The acceptance scripts in `examples/` were written against the spec and
+publishers, a new signing certificate) is not done. The repository is public (github.com/verhas/larktools); the crate name is reserved on crates.io
+(`0.0.0`, D33). The acceptance scripts in `examples/` were written against the spec and
 verified under marklark's Starlark interpreter (same pinned `starlark-rust`), with a stand-in `ctx`.
 
 ## Read in this order
@@ -31,8 +32,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 ## Next steps
 
 1. The owner reviews the [proposed] parts of the spec and §13.
-2. Publish the crates.io placeholder `larktools 0.0.0` (needs a token with `publish-new`).
-3. Implement in this order: lookup and config → Starlark runner with level 1, `ctx.replace`,
+2. Implement in this order: lookup and config → Starlark runner with level 1, `ctx.replace`,
    apply/`--diff`/`--check` (the examples must pass) → levels 2–3 → filter mode → `-i`/`-u` → MCP.
 
 ## Conventions for this repository

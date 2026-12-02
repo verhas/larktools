@@ -195,6 +195,9 @@ tests run them.
 Reserve `larktools 0.0.0` on crates.io now (PyPI and npm with the first release). A new macOS Developer
 ID certificate only for larktools' CI. No alias binary.
 
+Crate name reserved 2026-12-02: placeholder `larktools 0.0.0` published on crates.io (manifest and a
+one-line doc comment only). Release versions start at `0.1.0`.
+
 ## D34. Paths in scripts (2026-12-02)
 
 A path a script passes to the host (`ctx.read`, `ctx.glob`, …) is relative to the document's directory.
