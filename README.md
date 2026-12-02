@@ -1,0 +1,43 @@
+# larktools
+
+Run small, sandboxed [Starlark](https://github.com/bazelbuild/starlark) scripts that edit your text
+documents.
+
+```sh
+larktools number docs/*.md          # number chapters across a book
+larktools align-tables README.md    # align the columns of Markdown tables in the source
+larktools --check align-tables *.md # in CI: fail if a table is not aligned
+```
+
+larktools has no document features of its own. Each command is a Starlark script in a `.larktools`
+directory, yours (`~/.larktools`), your project's (`<project>/.larktools`), or installed from git
+(`larktools -i <url>`). A script reads the documents it is given and proposes their new content;
+larktools applies it, atomically and only if the script succeeds, or shows a diff (`--diff`).
+
+```python
+"""Upper-case every level-2 heading."""
+
+def main(ctx, docs):
+    ctx.accept("UTF-8")
+    for doc in docs:
+        lines = doc.text.split("\n")
+        for i in range(len(lines)):
+            if lines[i].startswith("## "):
+                lines[i] = lines[i].upper()
+        ctx.replace(doc, "\n".join(lines))
+```
+
+Scripts are sandboxed. By default (`-a1`) a script sees only the documents named on the command line.
+`-a2` lets it read other files of the project, and `-a3` lets it list them. Secrets (`.env`, keys,
+gitignored files) never exist for a script. Only the user grants a level, on the command line, never a
+configuration file. Scripts write nothing themselves: larktools writes only the documents given.
+
+larktools is the companion of [marklark](https://github.com/verhas/marklark), which keeps generated
+parts of Markdown documents up to date. marklark never rewrites human-written text; larktools is for
+exactly that.
+
+**Status:** design complete ([docs/spec.md](docs/spec.md), [docs/decisions.md](docs/decisions.md)),
+implementation not started. Planned distribution: `cargo install larktools`, `pip install larktools`,
+`npm install -g larktools`, and binaries on GitHub Releases.
+
+License: MIT OR Apache-2.0.
