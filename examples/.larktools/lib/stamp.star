@@ -6,17 +6,18 @@ If nothing but the clock would change, the document is finished as checked; so `
 rerunning changes nothing, and the timestamp means "content last changed at".
 """
 
-def finish_stamped(ctx, doc, new, pattern, stamp):
-    """Finish `doc`: `ctx.checked` if `new` equals its text, otherwise propose `new` with every match
-    of `pattern` replaced by `stamp`.
+def finish_stamped(doc, new, pattern, stamp):
+    """Finish `doc`: checked if `new` equals its text, otherwise propose `new` with every match of
+    `pattern` replaced by `stamp`.
 
     `new` must still contain the old timestamp. `pattern` should match the whole stamp, e.g.
-    `r"(?m)^Information was fetched .*$"`. It fails if `new` changed but holds no stamp to update, as
-    the document would silently keep a stale time.
+    `r"(?m)^Information was fetched .*$"`. The document fails if `new` changed but holds no stamp to
+    update, as it would silently keep a stale time.
     """
     if new == doc.text:
-        ctx.checked(doc)
+        doc.checked()
         return
     if re.search(pattern, new) == None:
-        fail("no timestamp matching %s in %s" % (pattern, doc.path))
-    ctx.propose(doc, re.sub(pattern, lambda m: stamp, new))
+        doc.failed("no timestamp matching " + pattern)
+        return
+    doc.propose(re.sub(pattern, lambda m: stamp, new))

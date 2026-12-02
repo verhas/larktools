@@ -16,7 +16,7 @@ user-managed Starlark script**; larktools is the sandboxed runner that applies w
 
 1. **A runner, not a feature collection** (D1). New jobs are new scripts, not new releases. The host
    does not know Markdown (D10); `markdown.star` is a script library.
-2. **Scripts propose, the host writes** (D2, D9, D44): `ctx.propose(doc, text)` with the whole new text;
+2. **Scripts propose, the host writes** (D2, D9, D55): `doc.propose(text)` with the whole new text;
    applied only if `main` succeeds (D26), atomically and safely (D27).
 3. **Least privilege, granted only by the user on the command line** (D4, D12): three read levels,
    writes only to argument documents (D13), secrets never exist (D5, D22).
@@ -40,7 +40,7 @@ def main(ctx, docs):
     n = ctx.option("start", 1)              # D45
     for doc in docs:                        # D8: all argument documents
         text = number(doc.text, n)
-        ctx.propose(doc, text)              # D44
+        doc.propose(text)                   # D55
 ```
 
 ## 4. Open details
@@ -57,5 +57,5 @@ is listed in spec §13 and in its **[proposed]** sections.
    expected outputs, verified under marklark's Starlark interpreter.
 5. ~~Cargo skeleton in marklark's shape~~: `src/lib.rs` + `src/main.rs`, `pyproject.toml`, `npm/`,
    `.github/workflows/release.yml`, licences, `RELEASING.md`, `INSTALL.md`.
-6. Implement: lookup and config → Starlark runner, level 1, `ctx.propose`/`checked`, apply/`--diff`/`--check`
+6. Implement: lookup and config → Starlark runner, level 1, `doc.propose`/`checked`/`failed`, apply/`--diff`/`--check`
    (the examples pass) → levels 2–3 → filter mode → `-i`/`-u` → MCP.

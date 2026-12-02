@@ -59,10 +59,10 @@ def main(ctx, docs):
                 counters[k] = 0
             for k in range(depth):
                 if counters[k] == 0:
-                    ctx.warn("level %d heading without a level %d heading above it" % (h.level, lo + k), doc, h.index + 1)
+                    doc.warn("level %d heading without a level %d heading above it" % (h.level, lo + k), h.index + 1)
             title = strip_number(h.title)
             if not remove:
                 number = ".".join([str(c) for c in counters[:depth + 1]]) + "."
                 title = number + " " + title if title != "" else number
             lines[h.index] = " " * h.indent + "#" * h.level + " " + title
-        ctx.propose(doc, "\n".join(lines))
+        doc.propose("\n".join(lines))

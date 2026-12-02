@@ -57,8 +57,8 @@ def main(ctx, docs):
         for t in tables(lines):
             aligned = align(lines, t)
             if aligned == None:
-                ctx.warn("table row with more cells than the header; table left unaligned", doc, t.start + 1)
+                doc.warn("table row with more cells than the header; table left unaligned", t.start + 1)
                 continue
             for k in range(len(aligned)):
                 lines[t.start + k] = aligned[k]
-        ctx.propose(doc, "\n".join(lines))
+        doc.propose("\n".join(lines))

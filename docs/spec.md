@@ -28,7 +28,7 @@ format (D10).
 ### 3.1 Synopsis [decided] (D16, D18, D24)
 
 ```text
-larktools [-a1|-a2|-a3] [--diff|--check] [--bak|--no-bak] [--now=TIME] COMMAND [SCRIPT-OPTION]... [--] [DOCUMENT]...
+larktools [-a1|-a2|-a3] [--diff|--check] [--bak|--no-bak] [--partial] [--now=TIME] COMMAND [SCRIPT-OPTION]... [--] [DOCUMENT]...
 larktools [-g] -i URL [--branch=B | --tag=T | --commit=SHA] [--name=N]   install a package
 larktools [-g] -u [PACKAGE]... [--branch=B | --tag=T | --commit=SHA]     update packages
 larktools [-g] --uninstall PACKAGE
@@ -48,6 +48,7 @@ Options need no declaration.
 - default: apply the changes;
 - `--diff`: print a unified diff of every changed document to stdout, write nothing;
 - `--check`: write nothing, exit 1 if any document would change.
+- `--partial`: when some documents failed, still write the proposals of the others (D57).
 
 ### 3.3 Documents [decided] (D19, D22, D40)
 
@@ -123,15 +124,18 @@ The full reference is [api.md](api.md). In short:
 - `def main(ctx, docs)`, called once with all documents in argument order (D8).
 - Documents and other files are objects with `path`, `text` (normalised line endings, D43), `lines`,
   `bytes`, and relative reads `file()`, `exists()` (level 2) and `glob()` (level 3) (D41, D42).
-- Every document is finished exactly once, with `ctx.propose(doc, content)` or `ctx.checked(doc)`;
-  a finished document cannot be used again, and an unfinished one is an error (D44).
+- Every document is finished exactly once: `doc.propose(content)`, `doc.checked()` or
+  `doc.failed(message)`; a finished document cannot be used again, and an unfinished one is an error
+  (D44, D55, D56). Messages about a file are its methods: `f.warn`, `f.error` (D55).
 - `ctx.option(name, default)` gives typed options; unknown options are errors (D45).
 - `ctx.now()`: one clock reading per run, UTC and local with time zone; `--now` / `SOURCE_DATE_EPOCH` fix it (D54).
-- `ctx.warn`, `ctx.error` (collects, fails at the end, D46), `ctx.require(level)`, `ctx.accept("UTF-8")`,
+- `ctx.warn`, `ctx.error` for messages about no file (D46), `ctx.require(level)`, `ctx.accept("UTF-8")`,
   `ctx.api` / `ctx.require_api(n)`, `ctx.command` (D52).
 - Host modules: `re` (Python names, Rust syntax, D47), `text` (width, padding, normalisation, hot-loop
   helpers, D48, D53), `json`, `toml`/`yaml` decode (D49), `path`, `hash` (D50).
-- Changes are applied only if `main` returns successfully and no `ctx.error` was reported (D26, D46).
+- A failed document does not stop the run. If any document failed or `ctx.error` was called, nothing
+  is written, unless `--partial` writes the documents that did not fail; a script that stops writes
+  nothing (D26, D57).
 
 ## 6. Access
 
@@ -169,7 +173,8 @@ directories (as zsh and bash `globstar`). Gitignored and secret files are skippe
 
 - A document is changed if its proposed content differs from what was read; unchanged documents are
   not touched.
-- Nothing is written unless `main` returns successfully.
+- Nothing is written unless `main` returns successfully and no document failed; with `--partial`, the
+  documents that did not fail are written (D57).
 - Before writing, every changed document is checked against the content that was read; if any changed
   on disk meanwhile, nothing is written.
 - Each file is written atomically (temporary file in the same directory, then rename).
@@ -215,7 +220,7 @@ Everything except the document (filter mode) and the diff (`--diff`) goes to std
 |---|---|
 | 0 | success (changes applied, or nothing to change) |
 | 1 | `--check`: a document would change |
-| 2 | the script failed (`fail`, runtime error, level not granted, `accept` failed) |
+| 2 | a document failed, `ctx.error` was called, or the script stopped (`fail`, runtime error, level not granted, `accept` failed, unknown option, unfinished document) |
 | 3 | usage error (bad options, unknown or ambiguous command, directory argument, no glob match) |
 | 4 | file error (cannot read or write, changed on disk while running) |
 

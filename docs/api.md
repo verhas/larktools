@@ -13,8 +13,9 @@ for review. Spec §5 summarises this file.
    under the levels, regular expressions, Unicode, data formats, hashing, and helpers for loops that
    are slow in Starlark (D53). Format knowledge is in `.star` libraries (D10).
 3. **Familiar to agents.** Where Python has an equivalent, names and behaviour follow Python (D47).
-4. **Explicit and loud.** Every document is finished explicitly (D44); a wrong call stops the script
-   with a message naming the call; nothing is written unless everything succeeded (D26).
+4. **Explicit and loud.** Every document is finished explicitly as proposed, checked or failed (D44,
+   D56); a wrong call stops the script with a message naming the call; by default nothing is written
+   unless every document succeeded (D57).
 
 ## 2. Entry point (D8)
 
@@ -46,21 +47,30 @@ line; only documents can be changed (D13).
 | `f.file(path)` | level 2: the file at `path`, relative to this file's directory, `//` for the root (D34, D41); fails if missing (D42) |
 | `f.exists(path)` | level 2: whether it exists; secrets and gitignored files never do (D5) |
 | `f.glob(pattern)` | level 3: the matching files, sorted (D40) |
+| `f.warn(message, line=None)` | a warning about this file (§6, D55) |
+| `f.error(message, line=None)` | an error about this file; for a document, it will end as failed (D56) |
 
 Content is read lazily and once per run.
 
-### 3.2 Documents (D44)
+### 3.2 Documents (D44, D55, D56)
 
-A document also has `doc.index`, its position in `docs`. A document is **finished** by exactly one of:
+A document also has `doc.index`, its position in `docs`, and three methods that **finish** it. Each
+document is finished exactly once:
 
-| Call | Meaning |
+| Call | Outcome |
 |---|---|
-| `ctx.propose(doc, content)` | the command's new content for `doc` (`str` or `bytes`); equal to the old content means no change |
-| `ctx.checked(doc)` | the command looked at `doc` and proposes no change |
+| `doc.propose(content)` | **proposed**: the command's new content (`str` or `bytes`); equal to the old content means no change |
+| `doc.checked()` | **checked**: the command looked at it; nothing to change, and it is fine |
+| `doc.failed(message)` | **failed**: no new content, and it is not fine, because `message` |
 
-After that, any use of the document is an error: its content, its relative reads, a second
-`propose`/`checked`. A document that is neither proposed nor checked when `main` returns is an error.
-[proposed] A finished document may still be named as the location in `ctx.warn` and `ctx.error`.
+A document on which `doc.error(...)` was called ends as failed whichever way it is finished;
+`doc.failed(message)` is one more error plus finishing. After finishing, every use of the document is
+an error: its content, its relative reads, its messages, a second finishing call. A document that is
+not finished when `main` returns is an error.
+
+Only documents have these methods; a file read with `f.file(...)` cannot be changed (D13).
+
+What a failure means for writing is in §6.1.
 
 ### 3.3 Line endings and BOM (D43)
 
@@ -73,14 +83,13 @@ written as is.
 
 | Member | Meaning |
 |---|---|
-| `ctx.propose(doc, content)`, `ctx.checked(doc)` | finish a document (§3.2, D44) |
 | `ctx.option(name, default)` | a script option, converted to the type of `default` (§5, D45) |
 | `ctx.options` | all options as given: `{name: str or True}` |
 | `ctx.level` | the granted level, 1–3 (D4) |
 | `ctx.require(n)` | fail with "`<command>` needs -a`n`" unless `ctx.level >= n` (D12) |
 | `ctx.accept("UTF-8")` | fail unless every document is valid UTF-8 (D35) |
-| `ctx.warn(message, file=None, line=None)` | a warning (§6) |
-| `ctx.error(message, file=None, line=None)` | an error; the script continues; at the end nothing is written, exit 2 (D46) |
+| `ctx.warn(message)` | a warning about no particular file (§6) |
+| `ctx.error(message)` | an error about no particular file; the script continues; nothing is written, exit 2 (D46, D57) |
 | `ctx.file(path)`, `ctx.exists(path)`, `ctx.glob(pattern)` | as on files (§3.1), `//` paths only (D41) |
 | `ctx.now()` | the run's single clock reading, a time value (§4.1, D54) |
 | `ctx.command` | the name the command was invoked by: `number`, `markdown::ft` (D52) |
@@ -114,12 +123,12 @@ def main(ctx, docs):
     stamp = "Information was fetched " + ctx.now().format("%Y-%m-%d %H:%M %Z")
     for doc in docs:
         new = include_prices(doc.text, doc.file("//data/prices.md").text)  # the script's own work
-        finish_stamped(ctx, doc, new, r"(?m)^Information was fetched .*$", stamp)
+        finish_stamped(doc, new, r"(?m)^Information was fetched .*$", stamp)
 ```
 
-`finish_stamped` calls `ctx.checked(doc)` if `new` equals the document's text (the old timestamp is
+`finish_stamped` calls `doc.checked()` if `new` equals the document's text (the old timestamp is
 still in `new`, so a moved clock alone is no change); otherwise it replaces the stamp line and calls
-`ctx.propose`.
+`doc.propose`.
 
 ## 5. Options (D18, D45)
 
@@ -137,12 +146,24 @@ An option given on the command line that the script never asked for with `ctx.op
 when `main` returns ("unknown option `--widht`"); nothing is written. [proposed] Reading `ctx.options`
 marks every option as asked for: a script that does so checks names itself.
 
-## 6. Messages (D36)
+## 6. Messages and failures (D36, D46, D55–D57)
 
 - `print(...)` writes to stderr.
-- `ctx.warn` and `ctx.error` print `path:line: warning: message` / `path:line: error: message`, the
-  compiler format editors link to. `file` is a file object or a path string; `line` is 1-based.
-- `fail(message)` stops at once; larktools adds the script's file and line.
+- `f.warn` / `f.error` print `path:line: warning: message` / `path:line: error: message`, the compiler
+  format editors link to; `line` is 1-based and optional. `ctx.warn` / `ctx.error` print without a
+  location.
+- `fail(message)` stops the script at once; larktools adds the script's file and line.
+
+### 6.1 What gets written (D57)
+
+| What happened | Default | `--partial` | Exit |
+|---|---|---|---|
+| every document proposed or checked, no `ctx.error` | proposals written | same | 0 |
+| some documents failed, or `ctx.error` was called | nothing written | proposals of the documents that did not fail written; failed ones untouched | 2 |
+| the script stopped: `fail()`, runtime error, level not granted, unknown option, unfinished document | nothing written | nothing written | 2 |
+
+The script always runs to the end of `main` unless it stops, so one run reports every failed document.
+[proposed] `ctx.error` blocks writing even with `--partial`, as it belongs to no document.
 
 ## 7. Host modules
 
@@ -227,6 +248,6 @@ def main(ctx, docs: list) -> None:            # annotations are optional
                 if "://" in target or target.startswith("mailto:"):
                     continue
                 if not doc.exists(target):
-                    ctx.error("broken link: " + target, doc, n + 1)
-        ctx.checked(doc)
+                    doc.error("broken link: " + target, n + 1)
+        doc.checked()                          # failed instead if doc.error was called
 ```

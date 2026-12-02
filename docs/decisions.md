@@ -261,7 +261,8 @@ used throughout) and BOM. Mixed endings are not normalised. `bytes` is always ra
 the command looked at it and proposes no change. Each document must be finished exactly once: using a
 finished document in any way (its content, its relative reads, a second `propose`/`checked`) is an
 error, and a document neither proposed nor checked when `main` returns is an error ("what did the
-command do with it?"). Supersedes D17.
+command do with it?"). Supersedes D17. *The calls moved to the document (D55) and a third outcome was
+added (D56).*
 
 *Reasoning*: the name says what the command produces, not what larktools does with the file
 (interface, not implementation): under `--diff` and `--check` nothing is replaced. Finishing makes
@@ -326,7 +327,7 @@ the instant (tests, reproducible builds). Randomness and environment variables s
 
 A command that records a time ("information was fetched 2026-12-02 13:42") updates it only when the
 rest of the document changed: it builds the new content with the old timestamp in place, compares,
-and then either finishes the document with `ctx.checked` or puts in the new time and proposes. larktools
+and then either finishes the document as checked or puts in the new time and proposes. larktools
 does not know which characters are the time; the script does, because it wrote them. A library helper
 does this in one call.
 
@@ -334,3 +335,37 @@ does this in one call.
 read at level 2 and copied in). Full determinism ruled that out; it protected `--check`, idempotence,
 golden-file tests and clean diffs, and the pattern above keeps all four: the timestamp only moves when
 the content does, and tests fix the clock. Supersedes "pure and deterministic" in api.md §1.
+
+## D55. Finishing and messages are methods of the document (2026-12-02)
+
+`doc.propose(content)` and `doc.checked()` replace `ctx.propose(doc, …)` and `ctx.checked(doc)`.
+Messages about a file are methods of the file: `f.warn(message, line=None)`, `f.error(message,
+line=None)`; `ctx.warn` / `ctx.error` remain for messages about no particular file. After a document is
+finished, every use of it is an error, messages included.
+
+*Reasoning*: only documents can be changed (D13): other files simply have no `propose`, so the rule is
+built into the objects instead of checked at run time. Being finished is the document's own state, and
+`doc.propose(new)` says what the command does.
+
+## D56. Third outcome: `doc.failed(message)` (2026-12-02)
+
+A document ends in exactly one of: **proposed** (`doc.propose(content)`), **checked**
+(`doc.checked()`: nothing to change, fine), **failed** (`doc.failed(message)`: no new content, and not
+fine). `doc.error(...)` records a finding and leaves the document open; a document with errors ends as
+failed whichever way it is finished, so `doc.failed(message)` is one more error plus finishing.
+
+*Reasoning*: "report an error, then call `checked`" contradicted itself; lint-like commands need a
+result that says "looked at it, and it is not OK". `failed`, not `fail`: Starlark's `fail()` stops the
+whole script, `doc.failed` does not; and it reads as a result, like `checked`.
+
+## D57. Failures: process everything, write nothing by default; `--partial` writes the rest (2026-12-02)
+
+A failed document does not stop the run: the script goes on, so one run reports every failure. When
+any document failed (or `ctx.error` was called), nothing is written and the exit code is 2. With
+`--partial`, the proposed documents that did not fail are written anyway; failed documents are left
+untouched; the exit code is still 2. A script that stops (`fail()`, a runtime error, a level not granted,
+an unknown option) writes nothing, `--partial` or not: its documents' state is unknown.
+
+*Reasoning*: all-or-nothing is the safe default (a half-applied renumbering of a book is worse than
+none); a fixer over many independent files may still want the good ones written, and asks for it.
+Refines D26 and D46.

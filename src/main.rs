@@ -26,6 +26,9 @@ struct Cli {
     /// Write nothing; exit 1 if any document would change.
     #[arg(long)]
     check: bool,
+    /// When some documents failed, still write the proposals of the others.
+    #[arg(long)]
+    partial: bool,
     /// Always write a .bak copy before changing a file.
     #[arg(long, conflicts_with = "no_bak")]
     bak: bool,
