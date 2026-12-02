@@ -1,0 +1,489 @@
+//! Running a command: documents in, runs of `main`, then apply, diff or check (spec §3, §7, D63).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use starlark::environment::Module;
+use starlark::eval::Evaluator;
+use starlark::values::list::AllocList;
+use starlark::values::ValueLike;
+
+use crate::exit;
+use crate::fs::{self, DiskFs, FileSystem, ProjectPath, Sandbox};
+use crate::lookup::{self, Environment, Libraries, LoadedCommand};
+use crate::script::modules;
+use crate::script::objects::{Ctx, FileKind, FileObj};
+use crate::script::state::{DocInput, Message, OptValue, Outcome, Phase, RunState};
+use crate::time::Time;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Apply,
+    Diff,
+    Check,
+}
+
+/// What the user asked for.
+#[derive(Debug, Clone)]
+pub struct Request {
+    /// The directory larktools was started in; the project root is found from it.
+    pub cwd: PathBuf,
+    pub home: Option<PathBuf>,
+    pub larktools_path: Option<std::ffi::OsString>,
+    pub command: String,
+    pub options: Vec<(String, OptValue)>,
+    pub documents: Vec<String>,
+    pub level: u8,
+    pub mode: Mode,
+    pub partial: bool,
+    /// `--bak` (Some(true)), `--no-bak` (Some(false)), or decided per file (None).
+    pub bak: Option<bool>,
+    /// The run's time: `--now`, `SOURCE_DATE_EPOCH`, or the clock.
+    pub now: Time,
+}
+
+/// Standard streams, replaceable in tests.
+pub struct Io<'a> {
+    pub stdin: &'a mut dyn Read,
+    pub stdout: &'a mut dyn Write,
+    pub stderr: &'a mut dyn Write,
+}
+
+/// A failure that ends the invocation with an exit code.
+struct Stop {
+    code: u8,
+    message: String,
+}
+
+fn stop(code: u8, message: impl Into<String>) -> Stop {
+    Stop { code, message: message.into() }
+}
+
+/// Runs a request and returns the exit code (spec §10).
+pub fn run(req: &Request, io: &mut Io) -> u8 {
+    match run_inner(req, io) {
+        Ok(code) => code,
+        Err(s) => {
+            let _ = writeln!(io.stderr, "larktools: {}", s.message);
+            s.code
+        }
+    }
+}
+
+/// A document with where it lives on disk.
+struct Doc {
+    input: DocInput,
+    /// `None` for stdin.
+    file: Option<PathBuf>,
+}
+
+fn run_inner(req: &Request, io: &mut Io) -> Result<u8, Stop> {
+    let disk = DiskFs::discover(&req.cwd).map_err(|e| stop(exit::FILE, e.to_string()))?;
+    let root = disk.root().to_path_buf();
+    let env = Environment { root: root.clone(), home: req.home.clone(), larktools_path: req.larktools_path.clone() };
+    let scopes = lookup::scopes(&env).map_err(|e| stop(exit::USAGE, e.to_string()))?;
+    let cmd_ref = lookup::find_command(&scopes, &req.command).map_err(|e| stop(exit::USAGE, e.to_string()))?;
+
+    let mut options = BTreeMap::new();
+    for (k, v) in &req.options {
+        if options.insert(k.clone(), v.clone()).is_some() {
+            return Err(stop(exit::USAGE, format!("option `--{k}` given twice")));
+        }
+    }
+
+    let disk: Arc<dyn FileSystem> = Arc::new(disk);
+    let docs = read_documents(req, &root, &*disk, io)?;
+    let sandbox = Arc::new(Sandbox::new(disk));
+    let root_components: Vec<String> = root.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+
+    let globals = modules::globals();
+    let libraries = Libraries::new(&scopes, &globals);
+    let cmd = lookup::load_command(&cmd_ref, &libraries).map_err(|e| stop(exit::SCRIPT, e))?;
+
+    let base = Base { cmd: &cmd, globals: &globals, level: req.level, options, sandbox, root_components };
+    let mut inputs: Vec<DocInput> = docs.iter().map(|d| d.input.clone()).collect();
+
+    // time_generated before main (D62).
+    if cmd.time_generated {
+        let (times, messages) = time_generated(&base, &inputs, req.now).map_err(|e| stop(exit::SCRIPT, e))?;
+        print_messages(io, &messages);
+        for (d, t) in inputs.iter_mut().zip(times) {
+            d.time = t;
+        }
+    }
+
+    let result = match req.mode {
+        Mode::Check => replay(&base, &inputs, req.now),
+        _ => execute(&base, &inputs, req.now, Phase::Main),
+    };
+    print_messages(io, &result.messages);
+    if let Some(e) = &result.stopped {
+        let _ = writeln!(io.stderr, "{e}");
+        let _ = writeln!(io.stderr, "larktools: `{}` stopped; nothing written", cmd.name);
+        return Ok(exit::SCRIPT);
+    }
+    finish(req, io, &docs, &result)
+}
+
+/// What every run of one invocation shares.
+struct Base<'a> {
+    cmd: &'a LoadedCommand,
+    globals: &'a starlark::environment::Globals,
+    level: u8,
+    options: BTreeMap<String, OptValue>,
+    sandbox: Arc<Sandbox>,
+    root_components: Vec<String>,
+}
+
+impl Base<'_> {
+    fn state(&self, inputs: &[DocInput], now: Time, phase: Phase) -> Arc<RunState> {
+        RunState::new(
+            self.cmd.name.clone(),
+            self.level,
+            now,
+            phase,
+            inputs.to_vec(),
+            self.options.clone(),
+            self.sandbox.clone(),
+            self.root_components.clone(),
+        )
+    }
+}
+
+/// The result of running `main` once, or of a `--check` replay put together.
+#[derive(Debug, Default)]
+struct RunResult {
+    outcomes: Vec<Outcome>,
+    messages: Vec<Message>,
+    run_error: bool,
+    now_read: bool,
+    /// Why the script stopped, if it did: nothing is written (D57).
+    stopped: Option<String>,
+}
+
+/// Calls `time_generated(ctx, doc)` for every document (D62).
+fn time_generated(base: &Base, inputs: &[DocInput], now: Time) -> Result<(Vec<Option<Time>>, Vec<Message>), String> {
+    let state = base.state(inputs, now, Phase::TimeGenerated);
+    let times = Module::with_temp_heap(|module| {
+        let mut eval = Evaluator::new(&module);
+        let heap = module.heap();
+        let f = command_function(base, &module, &mut eval, "time_generated").map_err(|e| e.to_string())?;
+        let ctx = heap.alloc(Ctx { state: state.clone() });
+        let mut times = Vec::new();
+        for (i, d) in inputs.iter().enumerate() {
+            let doc = heap.alloc(FileObj { state: state.clone(), kind: FileKind::Doc(i) });
+            let r = eval.eval_function(f, &[ctx, doc], &[]).map_err(|e| e.to_string())?;
+            if r.is_none() {
+                times.push(None);
+            } else if let Some(t) = r.downcast_ref::<Time>() {
+                times.push(Some(*t));
+            } else {
+                return Err(format!("time_generated({}) must return a time or None, not {}", d.display, r.get_type()));
+            }
+        }
+        Ok(times)
+    })?;
+    let messages = state.lock().messages.clone();
+    Ok((times, messages))
+}
+
+/// A top-level function of the command, as a value in `module`.
+fn command_function<'v>(
+    base: &Base,
+    module: &Module<'v>,
+    eval: &mut Evaluator<'v, '_, '_>,
+    name: &str,
+) -> starlark::Result<starlark::values::Value<'v>> {
+    module.import_public_symbols(&base.cmd.module);
+    let ast = crate::lang::parse("<larktools>", name).map_err(|e| starlark::Error::new_other(anyhow::anyhow!(e.message)))?;
+    eval.eval_module(ast, base.globals)
+}
+
+/// Runs `main(ctx, docs)` once with `ctx.now == now`.
+fn execute(base: &Base, inputs: &[DocInput], now: Time, phase: Phase) -> RunResult {
+    let state = base.state(inputs, now, phase);
+    let outcome = Module::with_temp_heap(|module| {
+        let mut eval = Evaluator::new(&module);
+        let heap = module.heap();
+        let main = command_function(base, &module, &mut eval, "main")?;
+        let ctx = heap.alloc(Ctx { state: state.clone() });
+        let docs: Vec<FileObj> = (0..inputs.len()).map(|i| FileObj { state: state.clone(), kind: FileKind::Doc(i) }).collect();
+        let docs = heap.alloc(AllocList(docs));
+        eval.eval_function(main, &[ctx, docs], &[]).map(|_| ())
+    })
+    .map_err(|e| e.to_string());
+    let m = state.lock();
+    let mut stopped = outcome.err();
+    if stopped.is_none() {
+        let open: Vec<&str> = m
+            .outcomes
+            .iter()
+            .zip(inputs)
+            .filter(|(o, _)| **o == Outcome::Open)
+            .map(|(_, d)| d.display.as_str())
+            .collect();
+        if !open.is_empty() {
+            stopped = Some(format!(
+                "error: not finished: {}; finish every document with doc.propose, doc.checked or doc.failed",
+                open.join(", ")
+            ));
+        }
+    }
+    if stopped.is_none() && !m.all_asked {
+        let unused: Vec<&String> = base.options.keys().filter(|k| !m.asked.contains(*k)).collect();
+        if let Some(k) = unused.first() {
+            stopped = Some(format!(
+                "error: `--{k}` was not used by `{}` (misspelled, or not valid with the other options given)",
+                base.cmd.name
+            ));
+        }
+    }
+    RunResult {
+        outcomes: m.outcomes.clone(),
+        messages: m.messages.clone(),
+        run_error: m.run_error,
+        now_read: m.now_read,
+        stopped,
+    }
+}
+
+/// `--check`: runs `main` at each document's stored time and judges each document in the run with its
+/// own time; one run if the first does not read `ctx.now` (D63).
+fn replay(base: &Base, inputs: &[DocInput], now: Time) -> RunResult {
+    let time_of = |d: &DocInput| d.time.unwrap_or(now);
+    let mut times: Vec<Time> = Vec::new();
+    for d in inputs {
+        if !times.contains(&time_of(d)) {
+            times.push(time_of(d));
+        }
+    }
+    if times.is_empty() {
+        times.push(now);
+    }
+    let first = execute(base, inputs, times[0], Phase::Main);
+    if first.stopped.is_some() || !first.now_read || times.len() == 1 {
+        return first;
+    }
+    let mut combined = RunResult { outcomes: vec![Outcome::Open; inputs.len()], ..RunResult::default() };
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut runs = vec![first];
+    for t in &times[1..] {
+        runs.push(execute(base, inputs, *t, Phase::Main));
+    }
+    for (t, r) in times.iter().zip(runs) {
+        if let Some(s) = r.stopped {
+            combined.stopped = Some(s);
+            return combined;
+        }
+        combined.run_error |= r.run_error;
+        for msg in r.messages {
+            let keep = match msg.doc {
+                Some(i) => time_of(&inputs[i]) == *t,
+                None => seen.insert(msg.render()),
+            };
+            if keep {
+                combined.messages.push(msg);
+            }
+        }
+        for (i, o) in r.outcomes.into_iter().enumerate() {
+            if time_of(&inputs[i]) == *t {
+                combined.outcomes[i] = o;
+            }
+        }
+    }
+    combined
+}
+
+fn print_messages(io: &mut Io, messages: &[Message]) {
+    for m in messages {
+        let _ = writeln!(io.stderr, "{}", m.render());
+    }
+}
+
+/// Reads the documents named on the command line (spec §3.3, §3.4).
+fn read_documents(req: &Request, root: &Path, disk: &dyn FileSystem, io: &mut Io) -> Result<Vec<Doc>, Stop> {
+    let mut docs: Vec<Doc> = Vec::new();
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    let cwd = req.cwd.canonicalize().map_err(|e| stop(exit::FILE, format!("{}: {e}", req.cwd.display())))?;
+    let cwd_rel = cwd.strip_prefix(root).ok().and_then(|p| p.to_str()).and_then(|p| ProjectPath::new(p).ok()).unwrap_or_default();
+    if req.documents.iter().any(|d| d == "-") && req.documents.len() > 1 {
+        return Err(stop(exit::USAGE, "`-` (stdin) must be the only document"));
+    }
+    for arg in &req.documents {
+        if arg == "-" {
+            let mut bytes = Vec::new();
+            io.stdin.read_to_end(&mut bytes).map_err(|e| stop(exit::FILE, format!("stdin: {e}")))?;
+            docs.push(Doc {
+                input: DocInput { display: "-".into(), root_path: None, dir: cwd_rel.clone(), bytes: Arc::new(bytes), time: None },
+                file: None,
+            });
+            continue;
+        }
+        let path = cwd.join(arg);
+        let meta = std::fs::metadata(&path).map_err(|_| stop(exit::FILE, format!("{arg}: no such file")))?;
+        if meta.is_dir() {
+            return Err(stop(
+                exit::USAGE,
+                format!("{arg}: is a directory; a command that works on a directory takes it as an option"),
+            ));
+        }
+        let canon = path.canonicalize().map_err(|e| stop(exit::FILE, format!("{arg}: {e}")))?;
+        let rel = canon
+            .strip_prefix(root)
+            .map_err(|_| stop(exit::USAGE, format!("{arg}: outside the project root {}", root.display())))?;
+        let root_path = ProjectPath::new(&rel.to_string_lossy()).map_err(|e| stop(exit::USAGE, e.to_string()))?;
+        if fs::is_secret(&root_path) {
+            return Err(stop(exit::FILE, format!("{arg}: no such file (secrets do not exist for larktools)")));
+        }
+        if !seen.insert(canon.clone()) {
+            return Err(stop(exit::USAGE, format!("{arg}: named twice")));
+        }
+        let bytes = disk.read(&root_path).map_err(|e| stop(exit::FILE, format!("{arg}: {e}")))?;
+        docs.push(Doc {
+            input: DocInput { display: arg.clone(), dir: root_path.parent(), root_path: Some(root_path), bytes: Arc::new(bytes), time: None },
+            file: Some(canon),
+        });
+    }
+    Ok(docs)
+}
+
+/// The new bytes of each changed document.
+fn changes(docs: &[Doc], result: &RunResult) -> Vec<(usize, Vec<u8>)> {
+    result
+        .outcomes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| match o {
+            Outcome::Proposed(b) if *b != *docs[i].input.bytes => Some((i, b.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult) -> Result<u8, Stop> {
+    let failed: Vec<&str> = result
+        .outcomes
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| **o == Outcome::Failed)
+        .map(|(i, _)| docs[i].input.display.as_str())
+        .collect();
+    let failing = !failed.is_empty() || result.run_error;
+    let changed: Vec<(usize, Vec<u8>)> = changes(docs, result)
+        .into_iter()
+        .filter(|(i, _)| result.outcomes[*i] != Outcome::Failed)
+        .collect();
+    let filter = docs.len() == 1 && docs[0].file.is_none();
+    let failure_note = || -> String {
+        let mut parts = Vec::new();
+        if !failed.is_empty() {
+            parts.push(format!("failed: {}", failed.join(", ")));
+        }
+        if result.run_error {
+            parts.push("the command reported an error".to_owned());
+        }
+        parts.join("; ")
+    };
+
+    match req.mode {
+        Mode::Check => {
+            for (i, _) in &changed {
+                let _ = writeln!(io.stderr, "{}: would change", docs[*i].input.display);
+            }
+            if failing {
+                let _ = writeln!(io.stderr, "larktools: {}", failure_note());
+                return Ok(exit::SCRIPT);
+            }
+            Ok(if changed.is_empty() { exit::OK } else { exit::CHANGES })
+        }
+        Mode::Diff => {
+            for (i, new) in &changed {
+                let d = &docs[*i].input;
+                let old = String::from_utf8_lossy(&d.bytes);
+                let new = String::from_utf8_lossy(new);
+                let name = d.root_path.as_ref().map_or_else(|| "-".to_owned(), |p| p.as_str().to_owned());
+                let diff = similar::TextDiff::from_lines(old.as_ref(), new.as_ref());
+                let _ = write!(io.stdout, "{}", diff.unified_diff().header(&format!("a/{name}"), &format!("b/{name}")));
+            }
+            if failing {
+                let _ = writeln!(io.stderr, "larktools: {}", failure_note());
+                return Ok(exit::SCRIPT);
+            }
+            Ok(exit::OK)
+        }
+        Mode::Apply => {
+            if filter {
+                let out: &[u8] = match changed.first() {
+                    Some((_, b)) if !failing || req.partial => b,
+                    _ => &docs[0].input.bytes,
+                };
+                io.stdout.write_all(out).map_err(|e| stop(exit::FILE, format!("stdout: {e}")))?;
+                return Ok(if failing { exit::SCRIPT } else { exit::OK });
+            }
+            let write_any = !failing || (req.partial && !result.run_error);
+            if failing {
+                let what = if write_any { "the other documents written (--partial)" } else { "nothing written" };
+                let _ = writeln!(io.stderr, "larktools: {}; {what}", failure_note());
+            }
+            if write_any {
+                write_documents(req, io, docs, &changed)?;
+            }
+            Ok(if failing { exit::SCRIPT } else { exit::OK })
+        }
+    }
+}
+
+/// Writes changed documents safely: all checked against what was read first, each atomically, with a
+/// `.bak` copy unless git holds the current content (spec §7, D27).
+fn write_documents(req: &Request, io: &mut Io, docs: &[Doc], changed: &[(usize, Vec<u8>)]) -> Result<(), Stop> {
+    for (i, _) in changed {
+        let d = &docs[*i];
+        let file = d.file.as_ref().expect("files only");
+        let now = std::fs::read(file).map_err(|e| stop(exit::FILE, format!("{}: {e}", d.input.display)))?;
+        if now != *d.input.bytes {
+            return Err(stop(exit::FILE, format!("{}: changed on disk while the command ran; nothing written", d.input.display)));
+        }
+    }
+    for (i, bytes) in changed {
+        let d = &docs[*i];
+        let file = d.file.as_ref().expect("files only");
+        if req.bak.unwrap_or_else(|| !git_holds(file)) {
+            let mut bak = file.clone().into_os_string();
+            bak.push(".bak");
+            std::fs::write(&bak, &*d.input.bytes).map_err(|e| stop(exit::FILE, format!("{}.bak: {e}", d.input.display)))?;
+        }
+        write_atomic(file, bytes).map_err(|e| stop(exit::FILE, format!("{}: {e}", d.input.display)))?;
+        let _ = writeln!(io.stderr, "{}: updated", d.input.display);
+    }
+    Ok(())
+}
+
+fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.larktools-{}", std::process::id()));
+    std::fs::write(&tmp, bytes)?;
+    if let Ok(meta) = std::fs::metadata(file) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, file).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Whether git tracks `file` with no staged or unstaged changes, so a `.bak` copy is not needed.
+fn git_holds(file: &Path) -> bool {
+    let Some(dir) = file.parent() else { return false };
+    let Some(name) = file.file_name() else { return false };
+    let git = |args: &[&std::ffi::OsStr]| std::process::Command::new("git").arg("-C").arg(dir).args(args).output();
+    let tracked = git(&["ls-files".as_ref(), "--error-unmatch".as_ref(), "--".as_ref(), name]);
+    if !tracked.is_ok_and(|o| o.status.success()) {
+        return false;
+    }
+    match git(&["status".as_ref(), "--porcelain".as_ref(), "--".as_ref(), name]) {
+        Ok(o) => o.status.success() && o.stdout.is_empty(),
+        Err(_) => false,
+    }
+}

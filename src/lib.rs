@@ -1,6 +1,12 @@
-//! larktools: runs user-managed, sandboxed Starlark scripts that propose new content for documents.
+//! larktools: run sandboxed, user-managed Starlark commands that propose new content for documents.
 //!
-//! The specification lives in `docs/spec.md`; decisions in `docs/decisions.md`.
+//! The CLI (`src/main.rs`) and the MCP server are thin adapters over this library (spec §11).
 
+pub mod data;
 pub mod exit;
+pub mod fs;
 pub mod lang;
+pub mod script;
+pub mod time;
+pub mod lookup;
+pub mod run;

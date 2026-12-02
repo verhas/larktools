@@ -37,8 +37,8 @@ larktools is the companion of [marklark](https://github.com/verhas/marklark), wh
 parts of Markdown documents up to date. marklark never rewrites human-written text; larktools is for
 exactly that.
 
-**Status:** design complete ([docs/spec.md](docs/spec.md), [docs/decisions.md](docs/decisions.md)),
-implementation not started. Planned distribution: `cargo install larktools`, `pip install larktools`,
+**Status:** design complete ([docs/spec.md](docs/spec.md), [docs/decisions.md](docs/decisions.md));
+running commands works, packages (`-i`, `-u`) and the MCP server are not implemented yet. Planned distribution: `cargo install larktools`, `pip install larktools`,
 `npm install -g larktools`, and binaries on GitHub Releases.
 
 License: MIT OR Apache-2.0.

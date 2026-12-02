@@ -7,7 +7,14 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
+use std::path::PathBuf;
+
 use larktools::exit;
+use larktools::fs::DiskFs;
+use larktools::lookup::{self, Environment};
+use larktools::run::{Io, Mode, Request};
+use larktools::script::state::OptValue;
+use larktools::time::Time;
 
 #[derive(Parser)]
 #[command(
@@ -68,13 +75,164 @@ struct Cli {
     rest: Vec<String>,
 }
 
+/// Script options and documents, as they follow the command name.
+type ScriptArgs = (Vec<(String, OptValue)>, Vec<String>);
+
+/// Splits what follows the command name into script options and documents (D18).
+fn script_args(args: &[String]) -> Result<ScriptArgs, String> {
+    let mut options = Vec::new();
+    let mut documents = Vec::new();
+    let mut only_documents = false;
+    for a in args {
+        if only_documents || a == "-" || !a.starts_with("--") {
+            documents.push(a.clone());
+        } else if a == "--" {
+            only_documents = true;
+        } else {
+            let body = &a[2..];
+            let (name, value) = match body.split_once('=') {
+                Some((n, v)) => (n, OptValue::Value(v.to_owned())),
+                None => (body, OptValue::Flag),
+            };
+            if name.is_empty() {
+                return Err(format!("{a}: an option needs a name"));
+            }
+            options.push((name.to_owned(), value));
+        }
+    }
+    Ok((options, documents))
+}
+
+/// The run's time: `--now`, else `SOURCE_DATE_EPOCH`, else the clock (D60).
+fn run_time(now: Option<&str>) -> Result<Time, String> {
+    if let Some(t) = now {
+        return Time::parse(t).map_err(|e| format!("--now: {e}"));
+    }
+    match std::env::var("SOURCE_DATE_EPOCH") {
+        Ok(s) if !s.is_empty() => Time::from_epoch_text(&s).map_err(|e| format!("SOURCE_DATE_EPOCH: {e}")),
+        _ => Ok(Time::now()),
+    }
+}
+
+fn usage(message: impl std::fmt::Display) -> ExitCode {
+    eprintln!("larktools: {message}");
+    ExitCode::from(exit::USAGE)
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
+}
+
+fn environment() -> Result<Environment, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let root = DiskFs::discover(&cwd).map_err(|e| e.to_string())?.root().to_path_buf();
+    Ok(Environment { root, home: home(), larktools_path: std::env::var_os("LARKTOOLS_PATH") })
+}
+
+/// `-l`, `--which`, `-h COMMAND`: the commands as larktools would find them.
+fn inspect(cli: &Cli) -> Option<ExitCode> {
+    let wants = cli.list || cli.which.is_some() || matches!(cli.help, Some(Some(_)));
+    if !wants {
+        return None;
+    }
+    let scopes = match environment().and_then(|e| lookup::scopes(&e).map_err(|e| e.to_string())) {
+        Ok(s) => s,
+        Err(e) => return Some(usage(e)),
+    };
+    if cli.list {
+        for (name, label, file) in lookup::list_commands(&scopes) {
+            let summary = std::fs::read_to_string(&file)
+                .ok()
+                .and_then(|s| lookup::docstring(&s))
+                .and_then(|d| d.lines().next().map(str::to_owned))
+                .unwrap_or_default();
+            println!("{name:<24} {label:<8} {summary}");
+        }
+        return Some(ExitCode::from(exit::OK));
+    }
+    let name = cli.which.clone().or_else(|| cli.help.clone().flatten()).unwrap_or_default();
+    let found = match lookup::find_command(&scopes, &name) {
+        Ok(c) => c,
+        Err(e) => return Some(usage(e)),
+    };
+    if cli.which.is_some() {
+        println!("{}", found.file.display());
+    } else {
+        let doc = std::fs::read_to_string(&found.file).ok().and_then(|s| lookup::docstring(&s));
+        match doc {
+            Some(d) => println!("{}", d.trim_end()),
+            None => println!("{}: no docstring ({})", found.name, found.file.display()),
+        }
+    }
+    Some(ExitCode::from(exit::OK))
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(e) => {
+            let code = match e.kind() {
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => exit::OK,
+                _ => exit::USAGE,
+            };
+            let _ = e.print();
+            return ExitCode::from(code);
+        }
+    };
     if let Some(None) = cli.help {
         use clap::CommandFactory;
         let _ = Cli::command().print_help();
         return ExitCode::from(exit::OK);
     }
-    eprintln!("larktools {}: not implemented yet (access {}, args {:?})", env!("CARGO_PKG_VERSION"), cli.access, cli.rest);
-    ExitCode::from(exit::USAGE)
+    if let Some(code) = inspect(&cli) {
+        return code;
+    }
+    if cli.install.is_some() || cli.update || cli.uninstall.is_some() || cli.mcp {
+        return usage("package operations and --mcp are not implemented yet");
+    }
+    let Some((command, args)) = cli.rest.split_first() else {
+        return usage("no command given; see larktools -h, and larktools -l for the commands");
+    };
+    let (options, documents) = match script_args(args) {
+        Ok(x) => x,
+        Err(e) => return usage(e),
+    };
+    let now = match run_time(cli.now.as_deref()) {
+        Ok(t) => t,
+        Err(e) => return usage(e),
+    };
+    let cwd = match std::env::current_dir() {
+        Ok(d) => d,
+        Err(e) => return usage(e),
+    };
+    let mode = if cli.check {
+        Mode::Check
+    } else if cli.diff {
+        Mode::Diff
+    } else {
+        Mode::Apply
+    };
+    let bak = if cli.bak {
+        Some(true)
+    } else if cli.no_bak {
+        Some(false)
+    } else {
+        None
+    };
+    let request = Request {
+        cwd,
+        home: home(),
+        larktools_path: std::env::var_os("LARKTOOLS_PATH"),
+        command: command.clone(),
+        options,
+        documents,
+        level: cli.access,
+        mode,
+        partial: cli.partial,
+        bak,
+        now,
+    };
+    let (mut stdin, mut stdout, mut stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+    let mut io = Io { stdin: &mut stdin, stdout: &mut stdout, stderr: &mut stderr };
+    ExitCode::from(larktools::run::run(&request, &mut io))
 }

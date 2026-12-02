@@ -10,9 +10,13 @@ marked regions of a Markdown document in step with their sources and refuses who
 of them. The host knows no document format; Markdown helpers are a Starlark library. See
 [README.md](README.md).
 
-**Status (2026-12-02): design and script API fully decided; Cargo skeleton only.** `larktools -V` and `-h` work; every
-other call says "not implemented yet". `src/lang.rs` pins the Starlark dialect (marklark's) and tests
-that the examples parse; `src/exit.rs` holds the exit codes. The release setup is copied from marklark
+**Status (2026-12-02): design fully decided; running commands works.** Implemented: lookup of scopes,
+commands and libraries (`src/lookup.rs`), the script API of docs/api.md at levels 1–3 (`src/script/`,
+`src/time.rs`), apply / `--diff` / `--check` with the `--check` replay at stored times, `--partial`,
+safe writes and `.bak`, filter mode, `-l`, `--which`, `-h COMMAND` (`src/run.rs`, `src/main.rs`).
+Not yet: `-i` / `-u` / `--uninstall`, `--mcp`, glob expansion of arguments on Windows. The file layer
+(`src/fs.rs`) and data formats (`src/data.rs`) are copied from marklark. `tests/cli.rs` runs the binary;
+the examples reproduce `examples/expected/`. The release setup is copied from marklark
 (`.github/workflows/release.yml`, `.github/scripts/macos-sign.sh`, `npm/`, `pyproject.toml`,
 [RELEASING.md](RELEASING.md), [INSTALL.md](INSTALL.md)); its one-time setup (tokens, trusted
 publishers, a new signing certificate) is not done. The repository is public (github.com/verhas/larktools); the crate name is reserved on crates.io
@@ -31,8 +35,9 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Next steps
 
-1. Implement in this order: lookup and config → Starlark runner with level 1, `doc.propose`/`checked`/`failed`,
-   apply/`--diff`/`--check` (the examples must pass) → levels 2–3 → filter mode → `-i`/`-u` → MCP.
+1. Packages: `-i` / `-u` / `--uninstall` with `config.toml` (spec §8, D68).
+2. The MCP server (spec §9).
+3. Windows: glob expansion of document arguments (spec §3.3).
 
 ## Conventions for this repository
 

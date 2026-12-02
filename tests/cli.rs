@@ -1,0 +1,383 @@
+//! End-to-end tests: the `larktools` binary on throwaway projects.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Project {
+    dir: PathBuf,
+    home: PathBuf,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.dir.parent().unwrap());
+    }
+}
+
+struct Out {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Project {
+    fn new(files: &[(&str, &str)]) -> Project {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::temp_dir().join(format!("larktools-cli-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("proj");
+        let home = base.join("home");
+        std::fs::create_dir_all(dir.join(".larktools")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let p = Project { dir: dir.canonicalize().unwrap(), home };
+        for (path, content) in files {
+            p.write(path, content);
+        }
+        p
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let f = self.dir.join(path);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, content).unwrap();
+    }
+
+    fn read(&self, path: &str) -> String {
+        std::fs::read_to_string(self.dir.join(path)).unwrap()
+    }
+
+    fn run_in(&self, cwd: &Path, args: &[&str], stdin: &str) -> Out {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_larktools"))
+            .args(args)
+            .current_dir(cwd)
+            .env("HOME", &self.home)
+            .env("TZ", "UTC")
+            .env_remove("LARKTOOLS_PATH")
+            .env_remove("SOURCE_DATE_EPOCH")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let o = child.wait_with_output().unwrap();
+        Out {
+            code: o.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Out {
+        self.run_in(&self.dir, args, "")
+    }
+
+    /// Adds a command.
+    fn command(&self, name: &str, source: &str) {
+        self.write(&format!(".larktools/commands/{name}.star"), source);
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy_dir(&e.path(), &target);
+        } else {
+            std::fs::copy(e.path(), target).unwrap();
+        }
+    }
+}
+
+const EXAMPLE_DOCS: [&str; 2] = ["docs/01-intro.md", "docs/02-usage.md"];
+
+#[test]
+fn examples_match_the_expected_output() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for command in ["number", "align-tables"] {
+        let p = Project::new(&[]);
+        copy_dir(&examples.join(".larktools"), &p.dir.join(".larktools"));
+        copy_dir(&examples.join("docs"), &p.dir.join("docs"));
+        let mut args = vec!["--no-bak", command];
+        args.extend(EXAMPLE_DOCS);
+        let out = p.run(&args);
+        assert_eq!(out.code, 0, "{command}: {}", out.stderr);
+        for doc in EXAMPLE_DOCS {
+            let expected = std::fs::read_to_string(examples.join("expected").join(command).join(Path::new(doc).file_name().unwrap())).unwrap();
+            assert_eq!(p.read(doc), expected, "{command} {doc}");
+        }
+        // Idempotent: --check passes and a rerun changes nothing.
+        let mut check = vec!["--check", command];
+        check.extend(EXAMPLE_DOCS);
+        assert_eq!(p.run(&check).code, 0, "{command} --check after apply");
+    }
+}
+
+#[test]
+fn diff_and_check_write_nothing() {
+    let p = Project::new(&[("a.md", "hello\n")]);
+    p.command("shout", "def main(ctx, docs):\n    for d in docs:\n        d.propose(d.text.upper())\n");
+    let out = p.run(&["--diff", "shout", "a.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stdout.contains("--- a/a.md\n+++ b/a.md\n"), "{}", out.stdout);
+    assert!(out.stdout.contains("-hello\n+HELLO\n"), "{}", out.stdout);
+    let out = p.run(&["--check", "shout", "a.md"]);
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("a.md: would change"));
+    assert_eq!(p.read("a.md"), "hello\n");
+    assert_eq!(p.run(&["shout", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "HELLO\n");
+    // Not in git: a .bak copy is kept.
+    assert_eq!(p.read("a.md.bak"), "hello\n");
+}
+
+#[test]
+fn line_endings_and_bom_are_restored() {
+    let p = Project::new(&[]);
+    std::fs::write(p.dir.join("w.txt"), b"\xEF\xBB\xBFa\r\nb\r\n").unwrap();
+    p.command("x", "def main(ctx, docs):\n    d = docs[0]\n    d.propose(d.text.replace('a', 'A'))\n");
+    assert_eq!(p.run(&["--no-bak", "x", "w.txt"]).code, 0);
+    assert_eq!(std::fs::read(p.dir.join("w.txt")).unwrap(), b"\xEF\xBB\xBFA\r\nb\r\n");
+}
+
+#[test]
+fn failures_write_nothing_unless_partial() {
+    let p = Project::new(&[("a.md", "a\n"), ("b.md", "b\n")]);
+    p.command(
+        "fix",
+        "def main(ctx, docs):\n    for d in docs:\n        if d.name == 'b.md':\n            d.error('bad line', 1)\n        d.propose(d.text + 'fixed\\n')\n",
+    );
+    let out = p.run(&["--no-bak", "fix", "a.md", "b.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("b.md:1: error: bad line"), "{}", out.stderr);
+    assert!(out.stderr.contains("nothing written"), "{}", out.stderr);
+    assert_eq!(p.read("a.md"), "a\n");
+    let out = p.run(&["--no-bak", "--partial", "fix", "a.md", "b.md"]);
+    assert_eq!(out.code, 2);
+    assert_eq!(p.read("a.md"), "a\nfixed\n");
+    assert_eq!(p.read("b.md"), "b\n");
+}
+
+#[test]
+fn script_problems_stop_the_run() {
+    let p = Project::new(&[("a.md", "a\n")]);
+    p.command("lazy", "def main(ctx, docs):\n    pass\n");
+    let out = p.run(&["lazy", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("not finished: a.md"), "{}", out.stderr);
+
+    p.command("twice", "def main(ctx, docs):\n    docs[0].checked()\n    docs[0].checked()\n");
+    let out = p.run(&["twice", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("already finished (checked)"), "{}", out.stderr);
+
+    p.command("opt", "def main(ctx, docs):\n    w = ctx.option('width', 80)\n    n = ctx.option('name')\n    for d in docs:\n        d.propose('%s %d\\n' % (n, w))\n");
+    let out = p.run(&["opt", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("`--name` is required"), "{}", out.stderr);
+    let out = p.run(&["opt", "--name=x", "--widht=3", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("`--widht` was not used by `opt` (misspelled, or not valid with the other options given)"), "{}", out.stderr);
+    let out = p.run(&["opt", "--name=x", "--width=abc", "a.md"]);
+    assert!(out.stderr.contains("`--width`: not a number"), "{}", out.stderr);
+    let out = p.run(&["--no-bak", "opt", "--name=x", "--width=3", "a.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(p.read("a.md"), "x 3\n");
+    assert_eq!(p.run(&["opt", "--name=x", "--name=y", "a.md"]).code, 3);
+
+    let out = p.run(&["nosuch", "a.md"]);
+    assert_eq!(out.code, 3);
+    assert!(out.stderr.contains("unknown command `nosuch`"), "{}", out.stderr);
+    assert_eq!(p.run(&["lazy", "missing.md"]).code, 4);
+    std::fs::create_dir_all(p.dir.join("sub")).unwrap();
+    assert_eq!(p.run(&["lazy", "sub"]).code, 3);
+    assert_eq!(p.run(&["lazy", "a.md", "./a.md"]).code, 3);
+}
+
+#[test]
+fn levels_and_secrets() {
+    let p = Project::new(&[
+        ("a.md", "a\n"),
+        ("data/v.txt", "42\n"),
+        (".env", "SECRET=1\n"),
+        (".gitignore", "build/\n"),
+        ("build/out.txt", "x\n"),
+        ("data/w.txt", "w\n"),
+    ]);
+    p.command(
+        "read",
+        "def main(ctx, docs):\n    ctx.require(level=2)\n    d = docs[0]\n    v = d.file('data/v.txt').text.strip()\n    e = [d.exists(x) for x in ['.env', 'build/out.txt', '//data/v.txt', 'nope']]\n    d.propose(v + ' ' + str(e) + '\\n')\n",
+    );
+    let out = p.run(&["read", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("needs -a2"), "{}", out.stderr);
+    let out = p.run(&["-a2", "--no-bak", "read", "a.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(p.read("a.md"), "42 [False, False, True, False]\n");
+
+    p.command(
+        "list",
+        "def main(ctx, docs):\n    names = [f.path for f in ctx.glob('//**/*')]\n    docs[0].propose('\\n'.join(names) + '\\n')\n",
+    );
+    assert_eq!(p.run(&["-a2", "list", "a.md"]).code, 2);
+    let out = p.run(&["-a3", "--no-bak", "list", "a.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let listed = p.read("a.md");
+    assert!(listed.contains("//data/v.txt"), "{listed}");
+    assert!(!listed.contains(".env") && !listed.contains("build/"), "{listed}");
+
+    p.command("escape", "def main(ctx, docs):\n    docs[0].file('../../x')\n");
+    let out = p.run(&["-a2", "escape", "a.md"]);
+    assert!(out.stderr.contains("leaves the project root"), "{}", out.stderr);
+    // A secret is not a document either.
+    assert_eq!(p.run(&["list", ".env"]).code, 4);
+}
+
+#[test]
+fn filter_mode_reads_stdin() {
+    let p = Project::new(&[]);
+    p.command("up", "def main(ctx, docs):\n    docs[0].propose(docs[0].text.upper())\n");
+    let out = p.run_in(&p.dir, &["up", "-"], "abc\n");
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout, "ABC\n");
+}
+
+const PRICES: &str = r#"
+load("markdown.star", "time_generated", "set_front_matter")
+
+def main(ctx, docs):
+    ctx.require(level=2)
+    for doc in docs:
+        price = doc.file("//data/price.txt").text.strip()
+        lines = doc.lines
+        new = "\n".join([("Price: " + price if l.startswith("Price:") else l) for l in lines])
+        if new == doc.text:
+            doc.checked()
+        else:
+            doc.propose(set_front_matter(new, "generated", ctx.now.iso(tz="utc")))
+"#;
+
+#[test]
+fn stored_times_and_check_replay() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let p = Project::new(&[("data/price.txt", "10\n"), ("a.md", "# A\nPrice: 0\n"), ("b.md", "# B\nPrice: 0\n")]);
+    copy_dir(&examples.join(".larktools/lib"), &p.dir.join(".larktools/lib"));
+    p.command("prices", PRICES);
+
+    let out = p.run(&["-a2", "--no-bak", "--now", "2026-01-01T10:00:00Z", "prices", "a.md", "b.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(p.read("a.md"), "---\ngenerated: \"2026-01-01T10:00:00Z\"\n---\n# A\nPrice: 10\n");
+
+    // Nothing changed: --check replays at the stored time and passes, whatever the clock says.
+    let out = p.run(&["-a2", "--check", "prices", "a.md", "b.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+
+    // A rerun later changes nothing: the script keeps the stored time when the content is the same.
+    assert_eq!(p.run(&["-a2", "--no-bak", "--now", "2026-02-01T00:00:00Z", "prices", "a.md", "b.md"]).code, 0);
+    assert!(p.read("a.md").contains("2026-01-01T10:00:00Z"));
+
+    // The price moves: --check fails, apply restamps.
+    p.write("data/price.txt", "12\n");
+    assert_eq!(p.run(&["-a2", "--check", "prices", "a.md", "b.md"]).code, 1);
+    assert_eq!(p.run(&["-a2", "--no-bak", "--now", "2026-03-01T00:00:00Z", "prices", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "---\ngenerated: \"2026-03-01T00:00:00Z\"\n---\n# A\nPrice: 12\n");
+
+    // a.md and b.md now have different stored times; b.md is still out of date (old price).
+    let out = p.run(&["-a2", "--check", "prices", "a.md", "b.md"]);
+    assert_eq!(out.code, 1);
+    assert!(out.stderr.contains("b.md: would change") && !out.stderr.contains("a.md: would change"), "{}", out.stderr);
+    assert_eq!(p.run(&["-a2", "--no-bak", "--now", "2026-03-02T00:00:00Z", "prices", "b.md"]).code, 0);
+    // Two stored times, both up to date: two runs, both judged fine.
+    let out = p.run(&["-a2", "--check", "prices", "a.md", "b.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+}
+
+#[test]
+fn time_values() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    p.command(
+        "t",
+        r#"
+def main(ctx, docs):
+    t = ctx.now
+    p = time.parse("2026-12-02T13:42:05.5+01:00")
+    out = [
+        str(t.epoch), str(t.filetime), t.iso(), t.utc.zone, str(t.local.weekday),
+        p.iso(tz="utc", digits=1), str(p.epoch), p.format("%Y-%m-%d %H:%M", "utc"), str(p < t),
+    ]
+    docs[0].propose("\n".join(out) + "\n")
+"#,
+    );
+    let out = p.run(&["--no-bak", "--now", "2026-12-02T12:00:00Z", "t", "a.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(
+        p.read("a.md"),
+        "1796212800\n134406864000000000\n2026-12-02T12:00:00+00:00\nUTC\n2\n2026-12-02T12:42:05.5Z\n1796215325\n2026-12-02 12:42\nFalse\n"
+    );
+}
+
+#[test]
+fn host_modules() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    p.command(
+        "m",
+        r#"
+def main(ctx, docs):
+    m = re.search(r"(?P<k>\w+)=(\d+)", "ä a=12 b=3")
+    out = [
+        m.group(), m.group("k"), str(m.groups()), str(m.start()), str(m.span(2)),
+        str(re.findall(r"(\w)=(\d+)", "a=1 b=22")),
+        re.sub(r"(\w)=(\d)", r"\2=\1", "a=1 b=2"),
+        re.sub(r"\d", lambda m: str(int(m.group()) * 2), "a1b4"),
+        str(re.split(r"(,)", "a,b")), str(re.match("b", "ab")), str(re.match("b", "ab", 1) != None),
+        str(re.fullmatch(r"\d+", "123") != None),
+        str(text.width("日本a")), "[" + text.pad("ab", 6, "center") + "]", str(text.leading("  #x", " #")),
+        str(text.split_unescaped("a|b\\|c", "|")), text.normalize("e\u0301") == "\u00e9" and "nfc" or "no",
+        path.join("docs", "img", "a.png"), path.relative("docs/img/a.png", "docs/guide"), path.stem("x/a.tar.gz"),
+        path.ext("a.md"), path.normalize("a/../b/./c"), str(path.is_root_relative("//x")),
+        hash.sha256("abc")[:16], hash.blake3(b"abc")[:16],
+        json.encode({"a": [1, True]}), str(json.decode('{"x": 1}')["x"]),
+        str(toml.decode("[p]\nv = '1.2'\n")["p"]["v"]), str(yaml.decode("a: [1, 2]")["a"]),
+        xml.decode("<r><v>1</v><v>2</v></r>")["r"]["v"][1],
+        str(ctx.level), ctx.command, str(ctx.api),
+    ]
+    docs[0].propose("\n".join(out) + "\n")
+"#,
+    );
+    let out = p.run(&["--no-bak", "m", "a.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let expected = [
+        "a=12", "a", "(\"a\", \"12\")", "2", "(4, 6)",
+        "[(\"a\", \"1\"), (\"b\", \"22\")]",
+        "1=a 2=b",
+        "a2b8",
+        "[\"a\", \",\", \"b\"]", "None", "True",
+        "True",
+        "5", "[  ab  ]", "3",
+        "[\"a\", \"b\\\\|c\"]", "nfc",
+        "docs/img/a.png", "../img/a.png", "a.tar",
+        ".md", "b/c", "True",
+        "ba7816bf8f01cfea", "6437b3ac38465133",
+        "{\"a\":[1,true]}", "1",
+        "1.2", "[1, 2]",
+        "2",
+        "1", "m", "1",
+    ];
+    assert_eq!(p.read("a.md"), expected.join("\n") + "\n");
+}
+
+#[test]
+fn list_which_and_help() {
+    let p = Project::new(&[]);
+    p.command("hello", "\"\"\"Say hello.\n\nLonger text.\n\"\"\"\ndef main(ctx, docs):\n    pass\n");
+    let out = p.run(&["-l"]);
+    assert!(out.stdout.contains("hello") && out.stdout.contains("Say hello."), "{}", out.stdout);
+    let out = p.run(&["-h", "hello"]);
+    assert_eq!(out.stdout, "Say hello.\n\nLonger text.\n");
+    let out = p.run(&["--which", "hello"]);
+    assert!(out.stdout.trim_end().ends_with(".larktools/commands/hello.star"), "{}", out.stdout);
+}

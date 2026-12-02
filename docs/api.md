@@ -309,7 +309,8 @@ strings.
 
 ### 7.6 `time` (D60)
 
-`time.parse(s)`: a time value (§4.1) from RFC 3339 text, keeping its offset; fails on anything else.
+`time.parse(s)`: a time value (§4.1) from RFC 3339 text; fails on anything else. The value is the
+instant: it shows itself in UTC or the local zone like any other time value.
 There is no clock function: the only "now" is `ctx.now`.
 
 ## 8. Starlark (D51)
