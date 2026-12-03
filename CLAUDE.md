@@ -26,7 +26,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Read in this order
 
-1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D73). Do not re-litigate these
+1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D74). Do not re-litigate these
    unless the user raises them.
 2. [docs/spec.md](docs/spec.md): the specification, decided except items marked [proposed]; §13 lists anything
    that becomes open. [docs/api.md](docs/api.md): the script API reference, fully decided (D66).
@@ -36,7 +36,8 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Next steps
 
-1. The owner reviews the [proposed] Windows glob details in spec §3.3 and §9.
+1. Nothing is open in the spec. Next: the release one-time setup (tokens, trusted publishers, signing
+   certificate; RELEASING.md) and a first release; a test run on Windows.
 
 ## Conventions for this repository
 

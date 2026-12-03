@@ -610,3 +610,17 @@ accepted as written:
   `tools/list_changed` notification.
 
 *Reasoning*: reviewed by the owner after the implementation; nothing in spec §13 remains open.
+
+## D74. Windows glob expansion details; no expansion over MCP (2026-12-03)
+
+The details proposed in spec §3.3 are accepted: an argument with `*`, `?` or `[` is a pattern; POSIX
+`sh` filename expansion plus `**`, no brace expansion; `\` separates directories, `[*]` makes a glob
+character literal; leading dots, gitignored and secret files as in D40; matches sorted and spelled as
+the shell would (literal directory part as typed, the user's separator); the directory part must lie
+in the project; `..` after a glob character and a trailing separator are usage errors; no match is
+exit 4; a file matched and also named is "named twice". Over MCP, documents are paths on every OS and
+are not expanded (spec §9).
+
+*Reasoning*: the expansion stands in for a Unix shell on Windows, so it follows POSIX `sh` (braces
+are a separate shell step), adapted only where Windows paths force it (`\`). An agent has no shell
+and can list files itself; expanding there would make one path mean several files.
