@@ -381,3 +381,135 @@ fn list_which_and_help() {
     let out = p.run(&["--which", "hello"]);
     assert!(out.stdout.trim_end().ends_with(".larktools/commands/hello.star"), "{}", out.stdout);
 }
+
+/// A git repository laid out as a larktools package, for `-i` / `-u`.
+struct Repo {
+    dir: PathBuf,
+}
+
+impl Repo {
+    fn new(p: &Project, name: &str) -> Repo {
+        let dir = p.dir.parent().unwrap().join("repos").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = Repo { dir };
+        r.git(&["init", "--quiet", "--initial-branch=main"]);
+        r
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let o = Command::new("git")
+            .arg("-C")
+            .arg(&self.dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    }
+
+    /// Writes the `hello` command printing `greeting` and commits; returns the commit.
+    fn commit_hello(&self, greeting: &str) -> String {
+        let src = format!("\"\"\"Greet.\"\"\"\nload(\"words.star\", \"w\")\ndef main(ctx, docs):\n    for d in docs:\n        d.propose(w(\"{greeting}\") + \"\\n\")\n");
+        std::fs::create_dir_all(self.dir.join("commands")).unwrap();
+        std::fs::create_dir_all(self.dir.join("lib")).unwrap();
+        std::fs::write(self.dir.join("commands/hello.star"), src).unwrap();
+        std::fs::write(self.dir.join("lib/words.star"), "def w(s):\n    return s\n").unwrap();
+        self.git(&["add", "."]);
+        self.git(&["commit", "--quiet", "-m", greeting]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn url(&self) -> String {
+        self.dir.to_string_lossy().into_owned()
+    }
+}
+
+#[test]
+fn install_update_uninstall() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    let repo = Repo::new(&p, "greet");
+    let c1 = repo.commit_hello("hi");
+
+    let out = p.run(&["-i", &repo.url()]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("greet: installed at"), "{}", out.stderr);
+    let config = p.read(".larktools/config.toml");
+    assert!(config.contains("[packages.greet]") && config.contains("branch = \"main\"") && config.contains(&c1), "{config}");
+    assert_eq!(p.read(".larktools/.gitignore"), "/installed/\n");
+    assert_eq!(p.run(&["-i", &repo.url()]).code, 3, "installing twice is refused");
+
+    // Both the qualified and the unqualified name run it; its library loads from the package.
+    assert_eq!(p.run(&["--no-bak", "greet::hello", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "hi\n");
+    let out = p.run(&["-l"]);
+    assert!(out.stdout.contains("greet::hello") && out.stdout.contains("Greet."), "{}", out.stdout);
+
+    // Following the branch: -u moves to the newest commit.
+    let c2 = repo.commit_hello("hello");
+    let out = p.run(&["-u"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("greet: "), "{}", out.stderr);
+    assert!(p.read(".larktools/config.toml").contains(&c2));
+    assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "hello\n");
+
+    // Pinning to a tag: -u leaves it alone.
+    repo.git(&["tag", "v1"]);
+    let out = p.run(&["-u", "greet", "--tag", "v1"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(p.read(".larktools/config.toml").contains("tag = \"v1\""));
+    repo.commit_hello("hey");
+    let out = p.run(&["-u"]);
+    assert!(out.stderr.contains("pinned to tag v1; left alone"), "{}", out.stderr);
+    assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "hello\n");
+
+    // After a fresh clone of the project the checkout is missing: the command says so, -u reinstalls
+    // exactly the recorded commit.
+    std::fs::remove_dir_all(p.dir.join(".larktools/installed")).unwrap();
+    let out = p.run(&["greet::hello", "a.md"]);
+    assert_eq!(out.code, 3);
+    assert!(out.stderr.contains("package `greet` is not installed: run larktools -u"), "{}", out.stderr);
+    assert_eq!(p.run(&["-u"]).code, 0);
+    assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "hello\n");
+
+    // Pinning to a commit, then back to following the branch.
+    assert_eq!(p.run(&["-u", "greet", "--commit", &c1]).code, 0);
+    assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "hi\n");
+    assert_eq!(p.run(&["-u", "greet", "--branch", "main"]).code, 0);
+    assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "hey\n");
+
+    let out = p.run(&["--uninstall", "greet"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(!p.dir.join(".larktools/installed/greet").exists());
+    assert!(!p.read(".larktools/config.toml").contains("greet"));
+    assert_eq!(p.run(&["--uninstall", "greet"]).code, 3);
+}
+
+#[test]
+fn global_install_and_bad_packages() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    let repo = Repo::new(&p, "greet");
+    repo.commit_hello("hi");
+    let out = p.run(&["-g", "-i", &repo.url(), "--name", "g2"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(p.home.join(".larktools/installed/g2/commands/hello.star").is_file());
+    assert!(!p.home.join(".larktools/.gitignore").exists(), "only the project scope gets a .gitignore");
+    assert_eq!(p.run(&["--no-bak", "g2::hello", "a.md"]).code, 0);
+
+    let empty = Repo::new(&p, "empty");
+    std::fs::write(empty.dir.join("README"), "x").unwrap();
+    empty.git(&["add", "."]);
+    empty.git(&["commit", "--quiet", "-m", "x"]);
+    let out = p.run(&["-i", &empty.url()]);
+    assert_eq!(out.code, 3);
+    assert!(out.stderr.contains("not a larktools package"), "{}", out.stderr);
+    assert!(!p.dir.join(".larktools/installed/empty").exists());
+
+    assert_eq!(p.run(&["-i", "/nonexistent/repo.git"]).code, 4);
+    assert_eq!(p.run(&["--tag", "v1", "hello", "a.md"]).code, 3);
+}

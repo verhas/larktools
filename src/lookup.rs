@@ -38,6 +38,8 @@ pub enum LookupError {
     Ambiguous { name: String, candidates: Vec<String> },
     /// `config.toml` cannot be read.
     Config(String),
+    /// A package listed in a `config.toml` but not checked out (D68).
+    NotInstalled(String),
 }
 
 impl fmt::Display for LookupError {
@@ -57,6 +59,7 @@ impl fmt::Display for LookupError {
                 write!(f, "`{name}` is ambiguous; use one of: {}", candidates.join(", "))
             }
             LookupError::Config(m) => f.write_str(m),
+            LookupError::NotInstalled(p) => write!(f, "package `{p}` is not installed: run larktools -u"),
         }
     }
 }
@@ -194,6 +197,11 @@ pub fn find_command(scopes: &[Scope], name: &str) -> Result<CommandRef, LookupEr
             }
         }
     }
+    if let Some(p) = package
+        && scopes.iter().any(|s| crate::packages::listed(&s.dir, p))
+    {
+        return Err(LookupError::NotInstalled(p.to_owned()));
+    }
     Err(LookupError::Unknown { name: name.to_owned(), searched: scopes.iter().map(|s| s.dir.clone()).collect() })
 }
 
@@ -310,6 +318,8 @@ pub fn resolve_library(scopes: &[Scope], from: &Path, spec: &str) -> Result<Path
         let who = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         return Err(if installed {
             format!("load(\"{spec}\"): package `{package}` has no lib/{lib}")
+        } else if scopes.iter().any(|s| crate::packages::listed(&s.dir, package)) {
+            format!("`{who}` loads `{spec}`, but package `{package}` is not installed: run larktools -u")
         } else {
             format!("`{who}` loads `{spec}`, but package `{package}` is not installed")
         });

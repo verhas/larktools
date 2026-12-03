@@ -1,7 +1,7 @@
 # larktools specification
 
-Everything here is decided with the owner; the `D` numbers point to the reasoning in
-[decisions.md](decisions.md). Open items, if any, are collected in §13.
+Everything here is decided with the owner except items marked **[proposed]**; the `D` numbers point to
+the reasoning in [decisions.md](decisions.md). Open items are collected in §13.
 
 ## 1. Purpose [decided]
 
@@ -201,6 +201,14 @@ directories (as zsh and bash `globstar`). Gitignored and secret files are skippe
   clone, `larktools -u` installs the packages listed in `config.toml` that are missing. A command from
   a package that is not installed fails with "package `markdown` is not installed: run larktools -u".
   larktools never fetches on its own (D68).
+- [proposed] Details of the implementation:
+  - `-i` refuses a package that is already installed in the scope (use `-u`), and a repository with
+    neither `commands/` nor `lib/`; a failed install leaves nothing behind.
+  - In the project scope, larktools adds `/installed/` to `.larktools/.gitignore`.
+  - `-u` refuses a checkout with local changes. A missing checkout is cloned at the commit recorded in
+    `config.toml`; `-u PACKAGE --branch=B` (or `--tag`, `--commit`) moves it as well.
+  - `--branch`, `--tag`, `--commit` may follow the package names: `-u greet --tag v1`.
+  - A `git` failure (network, unknown ref) exits 4; a bad request exits 3.
 
 ### 8.2 Dependencies between packages [decided] (D69)
 
@@ -263,4 +271,5 @@ command-line option suppresses the question.
 
 ## 13. Open
 
-Nothing at the moment.
+1. Review the [proposed] package details in §8.1, filled in while implementing the package
+   commands.

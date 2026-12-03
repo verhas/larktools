@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use larktools::exit;
 use larktools::fs::DiskFs;
 use larktools::lookup::{self, Environment};
+use larktools::packages::{Op, Track};
 use larktools::run::{Io, Mode, Request};
 use larktools::script::state::OptValue;
 use larktools::time::Time;
@@ -55,6 +56,18 @@ struct Cli {
     /// Update installed packages.
     #[arg(short = 'u', long)]
     update: bool,
+    /// With -i or -u: follow this branch (the default: the repository's default branch).
+    #[arg(long, value_name = "B", conflicts_with_all = ["tag", "commit"])]
+    branch: Option<String>,
+    /// With -i or -u: pin to this tag.
+    #[arg(long, value_name = "T", conflicts_with = "commit")]
+    tag: Option<String>,
+    /// With -i or -u: pin to this commit.
+    #[arg(long, value_name = "SHA")]
+    commit: Option<String>,
+    /// With -i: the package name, instead of the URL's last segment.
+    #[arg(long, value_name = "N")]
+    name: Option<String>,
     /// Remove an installed package.
     #[arg(long, value_name = "PACKAGE")]
     uninstall: Option<String>,
@@ -167,6 +180,81 @@ fn inspect(cli: &Cli) -> Option<ExitCode> {
     Some(ExitCode::from(exit::OK))
 }
 
+/// `-i`, `-u`, `--uninstall` (spec §8).
+fn packages(cli: &Cli) -> Option<ExitCode> {
+    let track = match (&cli.branch, &cli.tag, &cli.commit) {
+        (Some(b), _, _) => Some(Track::Branch(b.clone())),
+        (_, Some(t), _) => Some(Track::Tag(t.clone())),
+        (_, _, Some(c)) => Some(Track::Commit(c.clone())),
+        _ => None,
+    };
+    let op = if let Some(url) = &cli.install {
+        if !cli.rest.is_empty() {
+            return Some(usage(format!("-i takes one URL; unexpected {:?}", cli.rest)));
+        }
+        Op::Install { url: url.clone(), name: cli.name.clone(), track }
+    } else if cli.update {
+        // Options after the package names end up among them (spec §3.1: `-u [PACKAGE]... [--tag=T]`).
+        let mut names = Vec::new();
+        let mut track = track;
+        let mut args = cli.rest.iter();
+        while let Some(a) = args.next() {
+            let (key, inline) = match a.split_once('=') {
+                Some((k, v)) => (k, Some(v.to_owned())),
+                None => (a.as_str(), None),
+            };
+            if !matches!(key, "--branch" | "--tag" | "--commit") {
+                if a.starts_with('-') {
+                    return Some(usage(format!("-u: unexpected {a}")));
+                }
+                names.push(a.clone());
+                continue;
+            }
+            let Some(v) = inline.or_else(|| args.next().cloned()) else {
+                return Some(usage(format!("{key} needs a value")));
+            };
+            if track.is_some() {
+                return Some(usage("give only one of --branch, --tag, --commit"));
+            }
+            track = Some(match key {
+                "--branch" => Track::Branch(v),
+                "--tag" => Track::Tag(v),
+                _ => Track::Commit(v),
+            });
+        }
+        Op::Update { names, track }
+    } else if let Some(name) = &cli.uninstall {
+        Op::Uninstall { name: name.clone() }
+    } else {
+        if track.is_some() || cli.name.is_some() || cli.global {
+            return Some(usage("--branch, --tag, --commit, --name and -g go with -i, -u or --uninstall"));
+        }
+        return None;
+    };
+    if cli.name.is_some() && cli.install.is_none() {
+        return Some(usage("--name goes with -i"));
+    }
+    let (scope, project) = if cli.global {
+        match home() {
+            Some(h) => (h.join(".larktools"), false),
+            None => return Some(usage("-g: no home directory (HOME is not set)")),
+        }
+    } else {
+        match environment() {
+            Ok(e) => (e.root.join(".larktools"), true),
+            Err(e) => return Some(usage(e)),
+        }
+    };
+    let mut stderr = std::io::stderr();
+    Some(match larktools::packages::run(&op, &scope, project, &mut stderr) {
+        Ok(()) => ExitCode::from(exit::OK),
+        Err(e) => {
+            eprintln!("larktools: {}", e.message);
+            ExitCode::from(e.code)
+        }
+    })
+}
+
 fn main() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(c) => c,
@@ -187,8 +275,11 @@ fn main() -> ExitCode {
     if let Some(code) = inspect(&cli) {
         return code;
     }
-    if cli.install.is_some() || cli.update || cli.uninstall.is_some() || cli.mcp {
-        return usage("package operations and --mcp are not implemented yet");
+    if let Some(code) = packages(&cli) {
+        return code;
+    }
+    if cli.mcp {
+        return usage("--mcp is not implemented yet");
     }
     let Some((command, args)) = cli.rest.split_first() else {
         return usage("no command given; see larktools -h, and larktools -l for the commands");

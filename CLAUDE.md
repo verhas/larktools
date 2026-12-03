@@ -13,8 +13,9 @@ of them. The host knows no document format; Markdown helpers are a Starlark libr
 **Status (2026-12-02): design fully decided; running commands works.** Implemented: lookup of scopes,
 commands and libraries (`src/lookup.rs`), the script API of docs/api.md at levels 1–3 (`src/script/`,
 `src/time.rs`), apply / `--diff` / `--check` with the `--check` replay at stored times, `--partial`,
-safe writes and `.bak`, filter mode, `-l`, `--which`, `-h COMMAND` (`src/run.rs`, `src/main.rs`).
-Not yet: `-i` / `-u` / `--uninstall`, `--mcp`, glob expansion of arguments on Windows. The file layer
+safe writes and `.bak`, filter mode, `-l`, `--which`, `-h COMMAND` (`src/run.rs`, `src/main.rs`),
+packages `-i` / `-u` / `--uninstall` (`src/packages.rs`). Not yet: `--mcp`, glob expansion of
+arguments on Windows. The file layer
 (`src/fs.rs`) and data formats (`src/data.rs`) are copied from marklark. `tests/cli.rs` runs the binary;
 the examples reproduce `examples/expected/`. The release setup is copied from marklark
 (`.github/workflows/release.yml`, `.github/scripts/macos-sign.sh`, `npm/`, `pyproject.toml`,
@@ -35,7 +36,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Next steps
 
-1. Packages: `-i` / `-u` / `--uninstall` with `config.toml` (spec §8, D68).
+1. The owner reviews the [proposed] package details in spec §8.1.
 2. The MCP server (spec §9).
 3. Windows: glob expansion of document arguments (spec §3.3).
 
