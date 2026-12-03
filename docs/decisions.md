@@ -459,11 +459,13 @@ produce the document as of now. Supersedes the second paragraph of D54.
 
 The example library provides `time_generated(ctx, doc)`, reading a `generated` key from the YAML front
 matter, and helpers to read the front matter and to set one key in it (adding the front matter if
-there is none), so a command stores `ctx.now` with one call. [proposed] The key is `generated`, the
+there is none), so a command stores `ctx.now` with one call. The key is `generated`, the
 value an RFC 3339 string in double quotes; a command wanting another key defines its own
 `time_generated` with the library's reader. The `stamp.star` example is removed.
 
 *Reasoning*: front matter is where Markdown keeps metadata; the host still knows no Markdown (D10).
+
+The key and value format were accepted on 2026-12-03 (owner).
 
 ## D65. `xml.decode`, with marklark's conventions (2026-12-02)
 
@@ -591,3 +593,20 @@ is always the package separator: the package name has no `__` inside and does no
 `-` in tool names. A name cannot start with `-` (after any leading `_`), so it never looks like an
 option. `a-b` and `a_b` are different names; they may confuse but cannot hide each other, so they
 are not refused.
+
+## D73. Package check and MCP server details accepted (2026-12-03)
+
+The implementation details proposed in spec §8.2 (the package check) and §9 (the MCP server) are
+accepted as written:
+
+- Package check: `git status --porcelain --ignored --untracked-files=all`, so git-ignored files count;
+  a package must be a git clone of its own (`.git` in its directory and git's top level there); the
+  check runs once per package per invocation; a developer's package needs only a `.git`, no git.
+- MCP: the structured result `{status, exit_code, changed, messages, diff}`, failed runs and malformed
+  calls as tool errors (never protocol errors); option values (`true` a flag, `false` left out,
+  numbers as text, lists refused); documents relative to the server's directory, `-` refused; server
+  options `-aN`, `--now`, `--bak` / `--no-bak`, `--partial` fixed for the session, `--diff`, `--check`,
+  a command or documents refused at start; the command looked up again on every call, no
+  `tools/list_changed` notification.
+
+*Reasoning*: reviewed by the owner after the implementation; nothing in spec §13 remains open.

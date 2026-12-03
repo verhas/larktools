@@ -26,7 +26,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Read in this order
 
-1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D72). Do not re-litigate these
+1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D73). Do not re-litigate these
    unless the user raises them.
 2. [docs/spec.md](docs/spec.md): the specification, decided except items marked [proposed]; §13 lists anything
    that becomes open. [docs/api.md](docs/api.md): the script API reference, fully decided (D66).
@@ -36,9 +36,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Next steps
 
-1. The owner reviews the [proposed] local-change check details in spec §8.2.
-2. The owner reviews the [proposed] MCP details in spec §9.
-3. Windows: glob expansion of document arguments (spec §3.3).
+1. Windows: glob expansion of document arguments (spec §3.3).
 
 ## Conventions for this repository
 

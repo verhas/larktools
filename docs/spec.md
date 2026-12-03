@@ -223,7 +223,7 @@ directories (as zsh and bash `globstar`). Gitignored and secret files are skippe
 
 A package is used only as installed. Before any code of a package runs (its command, or a library
 loaded from it), larktools checks the checkout; it must be exactly the commit recorded as `hash` in
-`config.toml`, with no local changes. Otherwise the command stops (exit 2) before running any of it,
+`config.toml`, with no local changes. Otherwise, the command stops (exit 2) before running any of it,
 and `-u` refuses to touch the checkout (exit 3):
 
 ```
@@ -274,7 +274,7 @@ larktools -i
 
 Exit codes: 2 when a run is refused, 3 when `-u` refuses.
 
-- [proposed] Details of the implementation:
+- Details of the implementation (D73):
   - `git status` is run as `git status --porcelain --ignored --untracked-files=all`, so git-ignored
     files count too. "A git clone of its own" means a `.git` in the package directory and git's top
     level there, so git never answers for an enclosing repository.
@@ -324,7 +324,7 @@ required, so the agent passes what the user asked for. Option values are strings
 line (a list option is comma-separated); the script converts them (D45). Results: changed documents, the diff for
 `diff`, warnings, the error. The command list is rescanned on every `tools/list`.
 
-- [proposed] Details of the implementation (`src/mcp.rs`):
+- Details of the implementation (`src/mcp.rs`, D73):
   - The result is a structured tool result: `{status, exit_code, changed, messages, diff}`.
     - `status` is `ok`, `changes` (check found changes), `script_error`, `usage_error` or
       `file_error`, from the exit code (§10).
@@ -371,5 +371,4 @@ command-line option suppresses the question.
 
 ## 13. Open
 
-1. Review the [proposed] implementation details of the package check in §8.2.
-2. Review the [proposed] details of the MCP server in §9.
+Nothing is open.
