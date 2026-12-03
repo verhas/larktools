@@ -10,12 +10,12 @@ marked regions of a Markdown document in step with their sources and refuses who
 of them. The host knows no document format; Markdown helpers are a Starlark library. See
 [README.md](README.md).
 
-**Status (2026-12-03): design decided; commands, packages and the MCP server work.** Implemented: lookup of scopes,
+**Status (2026-12-03): design decided; commands, packages, the MCP server and Windows globs work.** Implemented: lookup of scopes,
 commands and libraries (`src/lookup.rs`), the script API of docs/api.md at levels 1–3 (`src/script/`,
 `src/time.rs`), apply / `--diff` / `--check` with the `--check` replay at stored times, `--partial`,
 safe writes and `.bak`, filter mode, `-l`, `--which`, `-h COMMAND` (`src/run.rs`, `src/main.rs`),
 packages `-i` / `-u` / `--uninstall` (`src/packages.rs`), the MCP server `--mcp`
-(`src/mcp.rs`, rmcp as in marklark). Not yet: glob expansion of arguments on Windows. The file layer
+(`src/mcp.rs`, rmcp as in marklark), glob expansion of document arguments on Windows (`src/glob.rs`). The file layer
 (`src/fs.rs`) and data formats (`src/data.rs`) are copied from marklark. `tests/cli.rs` runs the binary;
 the examples reproduce `examples/expected/`. The release setup is copied from marklark
 (`.github/workflows/release.yml`, `.github/scripts/macos-sign.sh`, `npm/`, `pyproject.toml`,
@@ -36,7 +36,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Next steps
 
-1. Windows: glob expansion of document arguments (spec §3.3).
+1. The owner reviews the [proposed] Windows glob details in spec §3.3 and §9.
 
 ## Conventions for this repository
 

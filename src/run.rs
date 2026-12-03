@@ -42,6 +42,8 @@ pub struct Request {
     pub bak: Option<bool>,
     /// The run's time: `--now`, `SOURCE_DATE_EPOCH`, or the clock.
     pub now: Time,
+    /// Expand document arguments with glob characters (on Windows, whose shells do not; spec §3.3).
+    pub expand_globs: bool,
 }
 
 /// Standard streams, replaceable in tests.
@@ -110,8 +112,8 @@ fn run_inner(req: &Request, io: &mut Io, report: &mut Vec<String>) -> Result<u8,
     }
 
     let disk: Arc<dyn FileSystem> = Arc::new(disk);
-    let docs = read_documents(req, &root, &*disk, io)?;
     let sandbox = Arc::new(Sandbox::new(disk));
+    let docs = read_documents(req, &root, &sandbox, io)?;
     let root_components: Vec<String> = root.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
 
     let globals = modules::globals();
@@ -319,7 +321,8 @@ fn print_messages(io: &mut Io, messages: &[Message]) {
 }
 
 /// Reads the documents named on the command line (spec §3.3, §3.4).
-fn read_documents(req: &Request, root: &Path, disk: &dyn FileSystem, io: &mut Io) -> Result<Vec<Doc>, Stop> {
+fn read_documents(req: &Request, root: &Path, sandbox: &Sandbox, io: &mut Io) -> Result<Vec<Doc>, Stop> {
+    let disk = sandbox.fs();
     let mut docs: Vec<Doc> = Vec::new();
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let cwd = req.cwd.canonicalize().map_err(|e| stop(exit::FILE, format!("{}: {e}", req.cwd.display())))?;
@@ -327,7 +330,15 @@ fn read_documents(req: &Request, root: &Path, disk: &dyn FileSystem, io: &mut Io
     if req.documents.iter().any(|d| d == "-") && req.documents.len() > 1 {
         return Err(stop(exit::USAGE, "`-` (stdin) must be the only document"));
     }
+    let mut args = Vec::new();
     for arg in &req.documents {
+        if req.expand_globs && crate::glob::has_glob(arg) {
+            args.extend(crate::glob::expand(arg, &cwd, root, sandbox, cfg!(windows)).map_err(|(code, m)| stop(code, m))?);
+        } else {
+            args.push(arg.clone());
+        }
+    }
+    for arg in &args {
         if arg == "-" {
             let mut bytes = Vec::new();
             io.stdin.read_to_end(&mut bytes).map_err(|e| stop(exit::FILE, format!("stdin: {e}")))?;
@@ -504,5 +515,62 @@ fn git_holds(file: &Path) -> bool {
     match git(&["status".as_ref(), "--porcelain".as_ref(), "--".as_ref(), name]) {
         Ok(o) => o.status.success() && o.stdout.is_empty(),
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glob_arguments_are_expanded_when_asked() {
+        let dir = std::env::temp_dir().join(format!("larktools-run-glob-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (f, c) in [
+            (".larktools/commands/up.star", "def main(ctx, docs):\n    for d in docs:\n        d.propose(d.text.upper())\n"),
+            ("docs/a.md", "a\n"),
+            ("docs/b.md", "b\n"),
+            ("docs/c.txt", "c\n"),
+        ] {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, c).unwrap();
+        }
+        let request = |documents: &[&str], expand_globs| Request {
+            cwd: dir.join("docs"),
+            home: None,
+            larktools_path: None,
+            command: "up".into(),
+            options: Vec::new(),
+            documents: documents.iter().map(|d| (*d).to_owned()).collect(),
+            level: 1,
+            mode: Mode::Apply,
+            partial: false,
+            bak: Some(false),
+            now: Time::now(),
+            expand_globs,
+        };
+        let run = |req: &Request| {
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            let mut stdin = std::io::empty();
+            let mut io = Io { stdin: &mut stdin, stdout: &mut stdout, stderr: &mut stderr };
+            let report = run_report(req, &mut io);
+            (report, String::from_utf8_lossy(&stderr).into_owned())
+        };
+        // Not expanded (as on Unix, where the shell has expanded already): a file named `*.md`.
+        let (report, stderr) = run(&request(&["*.md"], false));
+        assert_eq!(report.code, exit::FILE, "{stderr}");
+        let (report, stderr) = run(&request(&["*.md"], true));
+        assert_eq!(report.code, exit::OK, "{stderr}");
+        assert_eq!(report.changed, ["a.md", "b.md"]);
+        assert_eq!(std::fs::read_to_string(dir.join("docs/b.md")).unwrap(), "B\n");
+        assert_eq!(std::fs::read_to_string(dir.join("docs/c.txt")).unwrap(), "c\n");
+        let (report, stderr) = run(&request(&["*.md", "a.md"], true));
+        assert_eq!(report.code, exit::USAGE);
+        assert!(stderr.contains("a.md: named twice"), "{stderr}");
+        let (report, stderr) = run(&request(&["*.rs"], true));
+        assert_eq!(report.code, exit::FILE);
+        assert!(stderr.contains("*.rs: no matches"), "{stderr}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

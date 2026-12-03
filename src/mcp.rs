@@ -145,6 +145,8 @@ impl Server {
             partial: c.partial,
             bak: c.bak,
             now,
+            // Documents over MCP are paths on every OS: no shell is involved (spec §9).
+            expand_globs: false,
         };
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let mut stdin = std::io::empty();

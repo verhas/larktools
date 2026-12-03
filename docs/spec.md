@@ -65,6 +65,20 @@ Options need no declaration.
   is a file named `*.md`.
 - Zero documents is allowed (`docs` is empty). The same file named twice is a usage error.
   A glob that matches nothing on Windows is an error (as in zsh), not a literal.
+- [proposed] Details of the Windows expansion (`src/glob.rs`):
+  - An argument is a pattern when it contains `*`, `?` or `[`. The syntax is POSIX `sh` filename
+    expansion plus `**` (any number of directories, as in zsh): `*`, `?`, `[…]`, `[!…]`. Braces are
+    not expanded (brace expansion is not part of POSIX `sh` globbing).
+  - `\` separates directories, as Windows users type it; a glob character is made literal with
+    brackets: `[*]`, `[[]`.
+  - `*` and `?` do not match a leading `.` unless the pattern spells it; gitignored and secret files
+    are skipped (D40). The matches are sorted and spelled as the shell would: the literal directory
+    part as typed, then the matched path, with the separator the user typed (`docs\*.md` gives
+    `docs\a.md`).
+  - The literal directory part may be absolute or contain `..`, but must lie in the project. `..`
+    after a glob character, and a pattern ending in a separator (matching directories), are usage
+    errors. No match is exit 4, "no matches (gitignored and secret files are skipped)".
+  - A file matched by a glob and also named on its own is "named twice", as on Unix.
 
 ### 3.4 Filter mode [decided] (D23)
 
@@ -339,6 +353,8 @@ line (a list option is comma-separated); the script converts them (D45). Results
     option name is tolerated.
   - Documents are relative to the directory the server runs in. `-` (standard input) is refused, as
     stdin carries the protocol.
+  - [proposed] Documents are paths on every OS: no glob expansion over MCP, since no shell is involved;
+    the agent lists the files itself.
   - Options given to the server apply to every call: `-aN`, `--now`, `--bak` / `--no-bak`,
     `--partial`. `--diff`, `--check`, a command or documents are refused at start, since the agent
     chooses them per call. Without `--now`, each call takes `SOURCE_DATE_EPOCH` or the clock.
@@ -371,4 +387,5 @@ command-line option suppresses the question.
 
 ## 13. Open
 
-Nothing is open.
+1. Review the [proposed] details of the Windows glob expansion in §3.3, and that MCP does not expand
+   globs (§9).

@@ -372,6 +372,7 @@ fn main() -> ExitCode {
         partial: cli.partial,
         bak,
         now,
+        expand_globs: cfg!(windows),
     };
     let (mut stdin, mut stdout, mut stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
     let mut io = Io { stdin: &mut stdin, stdout: &mut stdout, stderr: &mut stderr };

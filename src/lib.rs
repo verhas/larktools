@@ -5,6 +5,7 @@
 pub mod data;
 pub mod exit;
 pub mod fs;
+pub mod glob;
 pub mod lang;
 pub mod script;
 pub mod time;
