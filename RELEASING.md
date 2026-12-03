@@ -17,11 +17,12 @@ and Apple Silicon, Windows x86_64.
 1. **crates.io.** The name was reserved with a placeholder `larktools 0.0.0`, published by hand.
    Create a token at https://crates.io/settings/tokens with the scope `publish-update`,
    limited to the crate `larktools`. In GitHub: Settings → Environments → create `crates-io`, add the
-   secret `CARGO_REGISTRY_TOKEN` there.
+   secret `CARGO_REGISTRY_TOKEN` there. The token expires on 3 Dec 2027; renew it before then, or the
+   crates.io job of the next tag fails (the other channels still publish).
 2. **PyPI trusted publishing** (no token): at https://pypi.org/manage/account/publishing/ add a pending
    publisher — project `larktools`, owner `verhas`, repository `larktools`, workflow `release.yml`,
-   environment `pypi`. In GitHub: Settings → Environments → create `pypi`. Optionally require your
-   approval on both environments, so every publish waits for a click.
+   environment `pypi`. In GitHub: Settings → Environments → create `pypi`. The environments
+   have no reviewers and no branch rules, as in marklark.
 3. **npm.**
    1. The npm account `verhas` (two-factor authentication on) is the one marklark uses. The platform
       packages live in the user scope `@verhas/…`, as marklark's do, so no organisation is needed.
@@ -51,13 +52,13 @@ and Apple Silicon, Windows x86_64.
 4. **macOS signing.** The `macos-sign` job signs the macOS binaries (in the archives and the wheels;
    npm reuses the archives) with a Developer ID certificate made only for this CI, with the hardened
    runtime and a secure timestamp, and notarizes them (`.github/scripts/macos-sign.sh`). GitHub
-   environment `apple`, with you as required reviewer, holds: `APPLE_CERT_P12` (base64 `.p12` of that
+   environment `apple` (no reviewer, no branch rule, as in marklark) holds: `APPLE_CERT_P12` (base64 `.p12` of that
    certificate and its key, key named `larktools CI`), `APPLE_CERT_PASSWORD`, `APPLE_CERT_SHA1` (the
    certificate is chosen by hash: the name has an accented letter), `APPLE_API_KEY_P8` (base64 App
    Store Connect API key, role Developer), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`. Without the
    secrets a manual run stays unsigned with a warning; a tag fails. If the key leaks, revoke that one
    certificate (it signs only larktools) and the API key. This is a separate certificate from
-   marklark's (D33); record its expiry date here when it is made.
+   marklark's (D33); it expires on 2 Jan 2028.
    Local test (login keychain, no notarization):
    `APPLE_CERT_SHA1=<hash> NOTARIZE=0 .github/scripts/macos-sign.sh <archives-dir> <wheels-dir>`.
 
