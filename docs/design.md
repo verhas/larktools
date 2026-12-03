@@ -58,4 +58,4 @@ is listed in spec §13; as of D67 nothing is.
 5. ~~Cargo skeleton in marklark's shape~~: `src/lib.rs` + `src/main.rs`, `pyproject.toml`, `npm/`,
    `.github/workflows/release.yml`, licences, `RELEASING.md`, `INSTALL.md`.
 6. Implement: ~~lookup and config → Starlark runner, level 1, `doc.propose`/`checked`/`failed`, apply/`--diff`/`--check`
-   (the examples pass) → levels 2–3 → filter mode → `-i`/`-u`~~ → MCP.
+   (the examples pass) → levels 2–3 → filter mode → `-i`/`-u` → MCP~~.

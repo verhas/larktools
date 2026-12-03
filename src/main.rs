@@ -143,6 +143,48 @@ fn environment() -> Result<Environment, String> {
     Ok(Environment { root, home: home(), larktools_path: std::env::var_os("LARKTOOLS_PATH") })
 }
 
+/// `--mcp -aN`: serve the commands as MCP tools on stdio (spec §9).
+fn mcp(cli: &Cli) -> ExitCode {
+    if !cli.rest.is_empty() {
+        return usage(format!("--mcp takes no command or documents; the agent names them per call: {:?}", cli.rest));
+    }
+    if cli.diff || cli.check {
+        return usage("--mcp: the agent chooses apply, diff or check per call (D37); give no --diff or --check");
+    }
+    if let Some(t) = &cli.now
+        && let Err(e) = Time::parse(t)
+    {
+        return usage(format!("--now: {e}"));
+    }
+    let cwd = match std::env::current_dir() {
+        Ok(d) => d,
+        Err(e) => return usage(e),
+    };
+    let bak = if cli.bak {
+        Some(true)
+    } else if cli.no_bak {
+        Some(false)
+    } else {
+        None
+    };
+    let config = larktools::mcp::Config {
+        cwd,
+        home: home(),
+        larktools_path: std::env::var_os("LARKTOOLS_PATH"),
+        level: cli.access,
+        now: cli.now.clone(),
+        bak,
+        partial: cli.partial,
+    };
+    match larktools::mcp::serve(config) {
+        Ok(()) => ExitCode::from(exit::OK),
+        Err(e) => {
+            eprintln!("larktools: --mcp: {e}");
+            ExitCode::from(exit::FILE)
+        }
+    }
+}
+
 /// `-l`, `--which`, `-h COMMAND`: the commands as larktools would find them.
 fn inspect(cli: &Cli) -> Option<ExitCode> {
     let wants = cli.list || cli.which.is_some() || matches!(cli.help, Some(Some(_)));
@@ -287,7 +329,7 @@ fn main() -> ExitCode {
         return code;
     }
     if cli.mcp {
-        return usage("--mcp is not implemented yet");
+        return mcp(&cli);
     }
     let Some((command, args)) = cli.rest.split_first() else {
         return usage("no command given; see larktools -h, and larktools -l for the commands");

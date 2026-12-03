@@ -9,5 +9,6 @@ pub mod lang;
 pub mod script;
 pub mod time;
 pub mod lookup;
+pub mod mcp;
 pub mod packages;
 pub mod run;

@@ -10,12 +10,12 @@ marked regions of a Markdown document in step with their sources and refuses who
 of them. The host knows no document format; Markdown helpers are a Starlark library. See
 [README.md](README.md).
 
-**Status (2026-12-02): design fully decided; running commands works.** Implemented: lookup of scopes,
+**Status (2026-12-03): design decided; commands, packages and the MCP server work.** Implemented: lookup of scopes,
 commands and libraries (`src/lookup.rs`), the script API of docs/api.md at levels 1–3 (`src/script/`,
 `src/time.rs`), apply / `--diff` / `--check` with the `--check` replay at stored times, `--partial`,
 safe writes and `.bak`, filter mode, `-l`, `--which`, `-h COMMAND` (`src/run.rs`, `src/main.rs`),
-packages `-i` / `-u` / `--uninstall` (`src/packages.rs`). Not yet: `--mcp`, glob expansion of
-arguments on Windows. The file layer
+packages `-i` / `-u` / `--uninstall` (`src/packages.rs`), the MCP server `--mcp`
+(`src/mcp.rs`, rmcp as in marklark). Not yet: glob expansion of arguments on Windows. The file layer
 (`src/fs.rs`) and data formats (`src/data.rs`) are copied from marklark. `tests/cli.rs` runs the binary;
 the examples reproduce `examples/expected/`. The release setup is copied from marklark
 (`.github/workflows/release.yml`, `.github/scripts/macos-sign.sh`, `npm/`, `pyproject.toml`,
@@ -26,7 +26,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Read in this order
 
-1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D71). Do not re-litigate these
+1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D72). Do not re-litigate these
    unless the user raises them.
 2. [docs/spec.md](docs/spec.md): the specification, decided except items marked [proposed]; §13 lists anything
    that becomes open. [docs/api.md](docs/api.md): the script API reference, fully decided (D66).
@@ -37,7 +37,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 ## Next steps
 
 1. The owner reviews the [proposed] local-change check details in spec §8.2.
-2. The MCP server (spec §9).
+2. The owner reviews the [proposed] MCP details in spec §9.
 3. Windows: glob expansion of document arguments (spec §3.3).
 
 ## Conventions for this repository

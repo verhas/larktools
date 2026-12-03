@@ -38,7 +38,7 @@ parts of Markdown documents up to date. marklark never rewrites human-written te
 exactly that.
 
 **Status:** design complete ([docs/spec.md](docs/spec.md), [docs/decisions.md](docs/decisions.md));
-running commands and packages (`-i`, `-u`) work; the MCP server is not implemented yet. Planned distribution: `cargo install larktools`, `pip install larktools`,
+running commands, packages (`-i`, `-u`) and the MCP server (`--mcp`) work. Planned distribution: `cargo install larktools`, `pip install larktools`,
 `npm install -g larktools`, and binaries on GitHub Releases.
 
 License: MIT OR Apache-2.0.

@@ -569,3 +569,25 @@ change shows in review) and reads CRLF as LF. A developer's package is not check
 all; a `.git` in its directory (unless `nogit`) is checked without running git. `-i` without a URL
 installs the listed packages whose checkout is missing, at the recorded commits, and leaves the others
 alone; the "not installed" messages point to it (`larktools -g -i` for the user scope).
+
+## D72. `__` in names only at the start or the end (2026-12-03)
+
+Command and package names are lowercase letters, digits, `_` and `-`, starting with a letter, a digit
+or `_`; `__` may appear only in a leading or trailing run of `_` (`__x__`, `_x`, `x_` are names;
+`a__b` is not). A package name does not end with `_`. This refines the `[a-z0-9][a-z0-9_-]*` of
+D14/D38. Names that break the rule are refused by the lookup, by `-i` (`--name=N` suggested) and in a
+`config.toml` package entry.
+
+*Reasoning*: the MCP tool name of `pkg::ft` is `pkg__ft` (`:` is not allowed in tool names, and the
+Claude API allows no `.`). With `__` inside names, a local command `a__b` and the package command
+`a::b` would be the same tool, and one would be hidden. With the rule, an interior `__` in a tool name
+is always the package separator: the package name has no `__` inside and does not end with `_`, so
+`pkg_::_ft` and `pkg::__ft` cannot both exist. Leading and trailing `__` stay allowed (owner,
+2026-12-03); the trailing `_` of package names is the one restriction that this needs.
+
+`-` stays allowed (owner, 2026-12-03): command names read naturally with it (`align-tables`, as with
+`git cherry-pick`); package names are taken from repository names, which often contain `-`
+(`md-tools`), so forbidding it would force `--name=N` on many installs; MCP and the Claude API allow
+`-` in tool names. A name cannot start with `-` (after any leading `_`), so it never looks like an
+option. `a-b` and `a_b` are different names; they may confuse but cannot hide each other, so they
+are not refused.

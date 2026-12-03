@@ -635,6 +635,17 @@ fn name_collisions_name_the_other_repository() {
     assert!(out.stderr.contains("the name `one` is taken in") && out.stderr.contains(&one.url()), "{}", out.stderr);
     assert!(out.stderr.contains("--name=N"), "{}", out.stderr);
     assert_eq!(p.run(&["-i", &two.url(), "--name", "two"]).code, 0);
+
+    // `__` inside a name, or a package name ending with `_`, would make MCP tool names ambiguous (D72).
+    for bad in ["a__b", "one_"] {
+        let out = p.run(&["-i", &two.url(), "--name", bad]);
+        assert_eq!(out.code, 3, "{bad}");
+        assert!(out.stderr.contains("is not a package name") && out.stderr.contains("`__` only at the start"), "{}", out.stderr);
+    }
+    assert_eq!(p.run(&["-i", &two.url(), "--name", "__three"]).code, 0);
+    let out = p.run(&["a__b", "a.md"]);
+    assert_eq!(out.code, 3);
+    assert!(out.stderr.contains("is not a command name"), "{}", out.stderr);
 }
 
 #[test]
@@ -722,4 +733,145 @@ fn install_without_url_installs_only_what_is_missing() {
     assert_eq!(p.read("a.md"), "hey\n");
 
     assert_eq!(p.run(&["-i", "--tag", "v1"]).code, 3);
+}
+
+/// A JSON-RPC session with `larktools --mcp`, one message per line.
+struct Mcp {
+    child: std::process::Child,
+    out: std::io::BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl Mcp {
+    fn start(p: &Project, args: &[&str]) -> Mcp {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_larktools"))
+            .arg("--mcp")
+            .args(args)
+            .current_dir(&p.dir)
+            .env("HOME", &p.home)
+            .env("TZ", "UTC")
+            .env_remove("LARKTOOLS_PATH")
+            .env_remove("SOURCE_DATE_EPOCH")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut m = Mcp { child, out, next_id: 1 };
+        let init = m.request(
+            "initialize",
+            serde_json::json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}),
+        );
+        assert_eq!(init["serverInfo"]["name"], "larktools", "{init}");
+        assert!(init["instructions"].as_str().unwrap().contains("apply"), "{init}");
+        m.send(&serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        m
+    }
+
+    fn send(&mut self, msg: &serde_json::Value) {
+        use std::io::Write;
+        let stdin = self.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "{msg}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// Sends a request and returns its `result`.
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::BufRead;
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let mut line = String::new();
+            assert!(self.out.read_line(&mut line).unwrap() > 0, "the server closed stdout");
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                assert!(v.get("error").is_none(), "{v}");
+                return v["result"].clone();
+            }
+        }
+    }
+
+    fn tools(&mut self) -> Vec<serde_json::Value> {
+        self.request("tools/list", serde_json::json!({}))["tools"].as_array().unwrap().clone()
+    }
+
+    /// Calls a tool; returns (isError, structured result).
+    fn call(&mut self, tool: &str, args: serde_json::Value) -> (bool, serde_json::Value) {
+        let r = self.request("tools/call", serde_json::json!({"name": tool, "arguments": args}));
+        (r["isError"].as_bool().unwrap_or(false), r["structuredContent"].clone())
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn mcp_serves_commands_as_tools() {
+    let p = Project::new(&[("a.md", "hello\n"), ("b.md", "LOUD\n")]);
+    p.command(
+        "shout",
+        "\"\"\"Uppercase the documents.\n\nOption --suffix=S appends S.\"\"\"\ndef main(ctx, docs):\n    s = ctx.option('suffix', '')\n    for d in docs:\n        d.propose(d.text.upper().strip() + s + '\\n')\n",
+    );
+    let repo = Repo::new(&p, "greet");
+    repo.commit_hello("hi");
+    assert_eq!(p.run(&["-i", &repo.url()]).code, 0);
+    let mut m = Mcp::start(&p, &["-a1", "--no-bak"]);
+
+    // Tools: own commands and package commands (pkg__cmd), described by their docstrings.
+    let tools = m.tools();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"shout") && names.contains(&"greet__hello"), "{names:?}");
+    let shout = tools.iter().find(|t| t["name"] == "shout").unwrap();
+    assert!(shout["description"].as_str().unwrap().starts_with("Uppercase the documents."), "{shout}");
+    assert_eq!(shout["inputSchema"]["required"], serde_json::json!(["documents", "mode"]));
+
+    // diff and check write nothing.
+    let (err, r) = m.call("shout", serde_json::json!({"documents": ["a.md", "b.md"], "mode": "diff"}));
+    assert!(!err, "{r}");
+    assert_eq!(r["status"], "ok");
+    assert_eq!(r["changed"], serde_json::json!(["a.md"]));
+    assert!(r["diff"].as_str().unwrap().contains("+HELLO"), "{r}");
+    let (_, r) = m.call("shout", serde_json::json!({"documents": ["a.md"], "mode": "check"}));
+    assert_eq!(r["status"], "changes");
+    assert_eq!(p.read("a.md"), "hello\n");
+
+    // apply writes, with options.
+    let (err, r) = m.call("shout", serde_json::json!({"documents": ["a.md"], "options": {"suffix": "!"}, "mode": "apply"}));
+    assert!(!err, "{r}");
+    assert_eq!(r["changed"], serde_json::json!(["a.md"]));
+    assert_eq!(p.read("a.md"), "HELLO!\n");
+    let (err, _) = m.call("greet__hello", serde_json::json!({"documents": ["b.md"], "mode": "apply"}));
+    assert!(!err);
+    assert_eq!(p.read("b.md"), "hi\n");
+
+    // Errors come back as tool errors the agent can read.
+    let (err, r) = m.call("shout", serde_json::json!({"documents": ["a.md"]}));
+    assert!(err && r["messages"][0].as_str().unwrap().contains("mode is required"), "{r}");
+    let (err, r) = m.call("shout", serde_json::json!({"documents": ["a.md"], "options": {"sufix": "!"}, "mode": "apply"}));
+    assert!(err && r["status"] == "script_error", "{r}");
+    assert!(r["messages"].to_string().contains("`--sufix` was not used by `shout`"), "{r}");
+    let (err, r) = m.call("shout", serde_json::json!({"documents": ["-"], "mode": "apply"}));
+    assert!(err && r["messages"][0].as_str().unwrap().contains("standard input"), "{r}");
+
+    // The level is the server's: a command needing more fails, the agent cannot raise it.
+    p.command("peek", "def main(ctx, docs):\n    ctx.require(level=2)\n");
+    let tools = m.tools();
+    assert!(tools.iter().any(|t| t["name"] == "peek"), "commands are rescanned on tools/list");
+    let (err, r) = m.call("peek", serde_json::json!({"documents": [], "mode": "apply", "level": 3}));
+    assert!(err && r["messages"][0].as_str().unwrap().contains("unknown argument `level`"), "{r}");
+    let (err, r) = m.call("peek", serde_json::json!({"documents": [], "mode": "apply"}));
+    assert!(err && r["status"] == "script_error", "{r}");
+}
+
+#[test]
+fn mcp_refuses_command_line_documents_and_modes() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    assert_eq!(p.run(&["--mcp", "shout", "a.md"]).code, 3);
+    assert_eq!(p.run(&["--mcp", "--diff"]).code, 3);
 }

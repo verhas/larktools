@@ -84,7 +84,7 @@ proposes no change). The document's directory, for relative paths, is the curren
   installed/<package>/   package checkouts; each mirrors this layout (commands/, lib/)
 ```
 
-### 4.2 Command names [decided] (D14, D38)
+### 4.2 Command names [decided] (D14, D38, D72)
 
 A scope's own commands are named by their file name: `commands/ft.star` is `ft`. A package's commands
 are `<package>::<command>`. Scopes are searched in order (§2); the first scope with a match wins, so a
@@ -93,7 +93,10 @@ project command shadows a user command.
 Within one scope, an unqualified name means the scope's own command if there is one;
 otherwise the package command of that name if exactly one package has it; if several do, larktools
 refuses and lists the qualified names. A qualified name `pkg::ft` searches the scopes for the package.
-Command and package names are `[a-z0-9][a-z0-9_-]*`.
+Command and package names are made of lowercase letters, digits, `_` and `-`; they start with a letter,
+a digit or `_`, and contain `__` only at the start or the end (`__x__` is a name, `a__b` is not). A
+package name does not end with `_`. So the MCP tool name `pkg__ft` of `pkg::ft` (§9) names exactly one
+command (D72).
 
 ### 4.3 Search path [decided] (D14, D67)
 
@@ -314,11 +317,34 @@ verify = false                  # optional: no check for this package (§8.2)
 ## 9. MCP [decided] (D31, D37, D67)
 
 `larktools --mcp -aN` serves on stdio; the level is fixed for the session. Each command is a tool
-(name: `ft`, or `pkg__ft` for `pkg::ft`, as MCP tool names allow no `:`), described by its docstring,
+(name: `ft`, or `pkg__ft` for `pkg::ft`, as MCP tool names allow no `:`; the naming rule of §4.2 keeps
+it unambiguous, D72), described by its docstring,
 with input `{documents: [path…], options: {name: str|bool}, mode: "apply"|"diff"|"check"}`; `mode` is
 required, so the agent passes what the user asked for. Option values are strings as on the command
 line (a list option is comma-separated); the script converts them (D45). Results: changed documents, the diff for
 `diff`, warnings, the error. The command list is rescanned on every `tools/list`.
+
+- [proposed] Details of the implementation (`src/mcp.rs`):
+  - The result is a structured tool result: `{status, exit_code, changed, messages, diff}`.
+    - `status` is `ok`, `changes` (check found changes), `script_error`, `usage_error` or
+      `file_error`, from the exit code (§10).
+    - `changed` lists the documents written (apply) or that would change (diff, check).
+    - `messages` are the lines the command line prints on stderr: warnings, errors, `updated`.
+    - `diff` is present for mode `diff` only.
+    - A run that fails (exit 2 or more) is returned as a tool error (`isError`), with the same
+      content, so the agent reads the message. A malformed call (no mode, an unknown argument,
+      `options` that are not strings) is a `usage_error` the same way, never a protocol error.
+  - Options: `true` is an option given without a value, `false` leaves it out, and a number is
+    taken as its text. A list is refused, with a message to comma-separate it. A leading `--` in an
+    option name is tolerated.
+  - Documents are relative to the directory the server runs in. `-` (standard input) is refused, as
+    stdin carries the protocol.
+  - Options given to the server apply to every call: `-aN`, `--now`, `--bak` / `--no-bak`,
+    `--partial`. `--diff`, `--check`, a command or documents are refused at start, since the agent
+    chooses them per call. Without `--now`, each call takes `SOURCE_DATE_EPOCH` or the clock.
+  - A call looks the command up again, so a command added or a package installed while the server
+    runs is served, and a removed one gives "list the tools again". The server sends no
+    `tools/list_changed` notification.
 
 ## 10. Messages and exit codes [decided] (D26, D36, D67)
 
@@ -346,3 +372,4 @@ command-line option suppresses the question.
 ## 13. Open
 
 1. Review the [proposed] implementation details of the package check in §8.2.
+2. Review the [proposed] details of the MCP server in §9.

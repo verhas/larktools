@@ -45,7 +45,7 @@ pub enum LookupError {
 impl fmt::Display for LookupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LookupError::BadName(n) => write!(f, "{n:?} is not a command name ([a-z0-9][a-z0-9_-]*, or package::command)"),
+            LookupError::BadName(n) => write!(f, "{n:?} is not a command name ({NAME_RULE}; or package::command)"),
             LookupError::Unknown { name, searched } => {
                 write!(f, "unknown command `{name}`; searched ")?;
                 if searched.is_empty() {
@@ -66,11 +66,24 @@ impl fmt::Display for LookupError {
 
 impl std::error::Error for LookupError {}
 
-/// Whether `name` is a valid command or package name.
+/// The rule for names, as messages give it (spec §4.2, D72).
+pub const NAME_RULE: &str = "lowercase letters, digits, `_` and `-`, starting with a letter, a digit or `_`; \
+`__` only at the start or the end";
+
+/// Whether `name` is a valid command name (spec §4.2, D72): `[a-z0-9_-]`, with at least one letter
+/// or digit, starting with a letter, a digit or `_`, and with `__` only in the leading or trailing
+/// run of `_`. The MCP tool name `pkg__ft` of `pkg::ft` then names one command only.
 pub fn valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    let core = name.trim_matches('_');
+    core.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && core.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && !core.contains("__")
+}
+
+/// Whether `name` is a valid package name: a command name that does not end with `_`, since
+/// `pkg_::_ft` and `pkg::__ft` would otherwise both be the MCP tool `pkg____ft` (D72).
+pub fn valid_package(name: &str) -> bool {
+    valid_name(name) && !name.ends_with('_')
 }
 
 /// The search path entries of a scope's `config.toml` (spec §4.3, §8.4).
@@ -144,7 +157,7 @@ fn packages(scope: &Scope) -> Vec<(String, PathBuf)> {
     if let Ok(entries) = std::fs::read_dir(scope.dir.join("installed")) {
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if e.path().is_dir() && valid_name(&name) {
+            if e.path().is_dir() && valid_package(&name) {
                 out.push((name, e.path()));
             }
         }
@@ -165,7 +178,7 @@ pub fn find_command(scopes: &[Scope], name: &str) -> Result<CommandRef, LookupEr
         Some((p, c)) => (Some(p), c),
         None => (None, name),
     };
-    if !valid_name(command) || package.is_some_and(|p| !valid_name(p)) {
+    if !valid_name(command) || package.is_some_and(|p| !valid_package(p)) {
         return Err(LookupError::BadName(name.to_owned()));
     }
     let file_name = format!("{command}.star");
@@ -307,7 +320,7 @@ pub fn resolve_library(scopes: &[Scope], from: &Path, spec: &str) -> Result<Path
         return if path.is_file() { Ok(path) } else { Err(format!("load(\"{spec}\"): no such file {}", path.display())) };
     }
     if let Some((package, lib)) = spec.split_once("::") {
-        if !valid_name(package) {
+        if !valid_package(package) {
             return Err(format!("load(\"{spec}\"): {package:?} is not a package name"));
         }
         let mut installed = false;
@@ -485,6 +498,10 @@ mod tests {
         assert!(!valid_name("Big"));
         assert!(!valid_name("-x"));
         assert!(!valid_name(""));
+        assert!(valid_name("__x__") && valid_name("_x") && valid_name("x_") && valid_name("a_b-c"));
+        assert!(!valid_name("a__b") && !valid_name("_a__b") && !valid_name("a___b"));
+        assert!(!valid_name("__") && !valid_name("_-x") && !valid_name("-"));
+        assert!(valid_package("__md") && valid_package("md-") && !valid_package("md_") && !valid_package("md__"));
     }
 
     #[test]

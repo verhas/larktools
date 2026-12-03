@@ -26,7 +26,7 @@ use std::process::Command;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::exit;
-use crate::lookup::{Scope, valid_name};
+use crate::lookup::{NAME_RULE, Scope, valid_package};
 
 /// What a package follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +132,9 @@ pub fn entries(doc: &DocumentMut) -> Result<Vec<Entry>, String> {
     let table = packages.as_table_like().ok_or("`packages` must be a table")?;
     let mut out = Vec::new();
     for (name, item) in table.iter() {
+        if !valid_package(name) {
+            return Err(format!("packages.{name}: not a package name ({NAME_RULE}; not ending with `_`)"));
+        }
         let t = item.as_table_like().ok_or_else(|| format!("packages.{name} must be a table"))?;
         let get = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_owned);
         let url = get("url").ok_or_else(|| format!("packages.{name}: no url"))?;
@@ -516,8 +519,8 @@ fn install(scope: &Path, project: bool, url: &str, name: Option<&str>, track: Op
         Some(n) => n.to_owned(),
         None => name_from_url(url).ok_or_else(|| usage(format!("{url}: cannot take a package name from it; use --name=N")))?,
     };
-    if !valid_name(&name) {
-        return Err(usage(format!("{name:?} is not a package name ([a-z0-9][a-z0-9_-]*); use --name=N")));
+    if !valid_package(&name) {
+        return Err(usage(format!("{name:?} is not a package name ({NAME_RULE}; not ending with `_`); use --name=N")));
     }
     let mut doc = load_config(scope)?;
     let dir = scope.join("installed").join(&name);

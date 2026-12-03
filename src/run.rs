@@ -63,13 +63,29 @@ fn stop(code: u8, message: impl Into<String>) -> Stop {
 
 /// Runs a request and returns the exit code (spec §10).
 pub fn run(req: &Request, io: &mut Io) -> u8 {
-    match run_inner(req, io) {
+    run_report(req, io).code
+}
+
+/// What a run did, for callers that report it in another form (the MCP server).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    /// The exit code (spec §10).
+    pub code: u8,
+    /// The documents written (apply), or that would change (`--diff`, `--check`), as named.
+    pub changed: Vec<String>,
+}
+
+/// [`run`], also returning which documents changed.
+pub fn run_report(req: &Request, io: &mut Io) -> Report {
+    let mut changed = Vec::new();
+    let code = match run_inner(req, io, &mut changed) {
         Ok(code) => code,
         Err(s) => {
             let _ = writeln!(io.stderr, "larktools: {}", s.message);
             s.code
         }
-    }
+    };
+    Report { code, changed }
 }
 
 /// A document with where it lives on disk.
@@ -79,7 +95,7 @@ struct Doc {
     file: Option<PathBuf>,
 }
 
-fn run_inner(req: &Request, io: &mut Io) -> Result<u8, Stop> {
+fn run_inner(req: &Request, io: &mut Io, report: &mut Vec<String>) -> Result<u8, Stop> {
     let disk = DiskFs::discover(&req.cwd).map_err(|e| stop(exit::FILE, e.to_string()))?;
     let root = disk.root().to_path_buf();
     let env = Environment { root: root.clone(), home: req.home.clone(), larktools_path: req.larktools_path.clone() };
@@ -124,7 +140,7 @@ fn run_inner(req: &Request, io: &mut Io) -> Result<u8, Stop> {
         let _ = writeln!(io.stderr, "larktools: `{}` stopped; nothing written", cmd.name);
         return Ok(exit::SCRIPT);
     }
-    finish(req, io, &docs, &result)
+    finish(req, io, &docs, &result, report)
 }
 
 /// What every run of one invocation shares.
@@ -362,7 +378,7 @@ fn changes(docs: &[Doc], result: &RunResult) -> Vec<(usize, Vec<u8>)> {
         .collect()
 }
 
-fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult) -> Result<u8, Stop> {
+fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult, report: &mut Vec<String>) -> Result<u8, Stop> {
     let failed: Vec<&str> = result
         .outcomes
         .iter()
@@ -391,6 +407,7 @@ fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult) -> Resul
         Mode::Check => {
             for (i, _) in &changed {
                 let _ = writeln!(io.stderr, "{}: would change", docs[*i].input.display);
+                report.push(docs[*i].input.display.clone());
             }
             if failing {
                 let _ = writeln!(io.stderr, "larktools: {}", failure_note());
@@ -401,6 +418,7 @@ fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult) -> Resul
         Mode::Diff => {
             for (i, new) in &changed {
                 let d = &docs[*i].input;
+                report.push(d.display.clone());
                 let old = String::from_utf8_lossy(&d.bytes);
                 let new = String::from_utf8_lossy(new);
                 let name = d.root_path.as_ref().map_or_else(|| "-".to_owned(), |p| p.as_str().to_owned());
@@ -429,6 +447,7 @@ fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult) -> Resul
             }
             if write_any {
                 write_documents(req, io, docs, &changed)?;
+                report.extend(changed.iter().map(|(i, _)| docs[*i].input.display.clone()));
             }
             Ok(if failing { exit::SCRIPT } else { exit::OK })
         }
