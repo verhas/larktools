@@ -26,9 +26,9 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Read in this order
 
-1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D69). Do not re-litigate these
+1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D71). Do not re-litigate these
    unless the user raises them.
-2. [docs/spec.md](docs/spec.md): the specification, fully decided (D67); §13 lists anything
+2. [docs/spec.md](docs/spec.md): the specification, decided except items marked [proposed]; §13 lists anything
    that becomes open. [docs/api.md](docs/api.md): the script API reference, fully decided (D66).
 3. [docs/design.md](docs/design.md): goals and the path to the first release.
 4. `examples/`: `.larktools/` (commands `number`, `align-tables`; library `markdown.star`), input
@@ -36,7 +36,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Next steps
 
-1. The owner reviews the [proposed] package details in spec §8.1.
+1. The owner reviews the [proposed] local-change check details in spec §8.2.
 2. The MCP server (spec §9).
 3. Windows: glob expansion of document arguments (spec §3.3).
 

@@ -519,3 +519,53 @@ not installed stops the script with a message naming both. No version constraint
 make larktools a package manager, the kind of growth the god-tool lesson warns about. The explicit
 `pkg::` in `load()` makes a missing package obvious and the error message precise. Revisit if real
 packages show a need.
+
+## D70. Package details; `--hash`; installed packages are not edited in place (2026-12-03)
+
+The package details proposed while implementing (spec §8.1) are accepted. Two changes:
+
+- The option pinning a commit is `--hash=SHA`, not `--commit`: on a larktools command line
+  `--commit` reads as if larktools committed something. The config key is `hash` as well.
+- larktools uses a package only as installed. Before any code of a package runs (a command, or a
+  library loaded from it), the checkout must be exactly the commit recorded in `config.toml`, with no
+  local changes; otherwise the command stops and names the remedy. `-u` refuses such a checkout too.
+  The exception is the package's developer, who marks the package with `develop = true` in its
+  `config.toml` entry, edits it in place and tests without committing; `-u` leaves such a package
+  alone.
+
+*Reasoning*: the checkouts exist so that upgrade and downgrade need no network and git does the work,
+not to be edited. A locally modified package is suspicious: it runs on the user's documents under the
+name of code the user reviewed or trusted. Developing a package in place is legitimate but
+exceptional, so it is an explicit, visible flag.
+
+A package directory that is not a git clone of its own is refused even with `develop = true`; a
+developer working without git also sets `nogit = true` (allowed only with `develop`). The messages
+name the flag that would allow what was refused, and the restore command (owner, 2026-12-03).
+*Reasoning*: `develop` relaxes "exactly the recorded commit" for a clone; files without any git
+history are a further step, so it takes a second explicit flag.
+
+## D71. Package check: project-only `develop`, a fingerprint, and a switch (2026-12-03)
+
+- `develop` and `nogit` are accepted only in a project's own `.larktools/config.toml`. Developers
+  develop in their project's `.larktools`, not in the user scope.
+- A change is anything `git status` shows; a stray file that is not part of the repository is an
+  error too, unless the package is a developer's.
+- An unlisted directory under `installed/` stays refused.
+- larktools keeps a blake3 fingerprint of each package's files in `config.toml`. When the files match
+  it, git is not run; when they differ, git checks the clone, and if it passes the fingerprint is
+  updated.
+- The check can be switched off with `verify = false`: at the top of the project config, at the top
+  of the user config, or for one package in its entry. Without git on PATH, a package that needs the
+  git check is refused with a message that says git is missing and names these switches.
+- Exit codes stay: 2 when a run is refused, 3 when `-u` refuses. The messages stay as they are.
+
+*Reasoning*: the fingerprint makes the common case (nothing changed) cheap and independent of git;
+git is needed only to judge a change. Some users cannot or do not want to run git, or accept the risk;
+the switch lets them, at the scope they choose. `develop` in the user scope would relax the check for
+every project silently; in the project config it is visible in review.
+
+Accepted later the same day: the fingerprint is stored in `config.toml` (committed in a project, so a
+change shows in review) and reads CRLF as LF. A developer's package is not checked for changes at
+all; a `.git` in its directory (unless `nogit`) is checked without running git. `-i` without a URL
+installs the listed packages whose checkout is missing, at the recorded commits, and leaves the others
+alone; the "not installed" messages point to it (`larktools -g -i` for the user scope).

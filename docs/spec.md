@@ -28,8 +28,9 @@ format (D10).
 
 ```text
 larktools [-a1|-a2|-a3] [--diff|--check] [--bak|--no-bak] [--partial] [--now TIME] COMMAND [SCRIPT-OPTION]... [--] [DOCUMENT]...
-larktools [-g] -i URL [--branch=B | --tag=T | --commit=SHA] [--name=N]   install a package
-larktools [-g] -u [PACKAGE]... [--branch=B | --tag=T | --commit=SHA]     update packages
+larktools [-g] -i URL [--branch=B | --tag=T | --hash=SHA] [--name=N]     install a package
+larktools [-g] -i                                                       install the listed, missing packages
+larktools [-g] -u [PACKAGE]... [--branch=B | --tag=T | --hash=SHA]       update packages
 larktools [-g] --uninstall PACKAGE
 larktools -l                     list commands (name, scope, first docstring line)
 larktools --which COMMAND        show the file that would run
@@ -77,7 +78,7 @@ proposes no change). The document's directory, for relative paths, is the curren
 
 ```text
 .larktools/
-  config.toml            search path, installed packages (§8.3)
+  config.toml            search path, installed packages (§8.4)
   commands/<name>.star   commands of this scope
   lib/<name>.star        libraries for load()
   installed/<package>/   package checkouts; each mirrors this layout (commands/, lib/)
@@ -188,29 +189,97 @@ directories (as zsh and bash `globstar`). Gitignored and secret files are skippe
 
 ## 8. Packages
 
-### 8.1 Install, update, uninstall [decided] (D28, D39, D67)
+### 8.1 Install, update, uninstall [decided] (D28, D39, D67, D70)
 
 - `-i URL` clones with the `git` command into `<scope>/installed/<name>`; the default scope is the
   project, `-g` the user. The name is the URL's last path segment without `.git`; `--name=N` overrides.
 - `--branch=B` (or no option: the default branch) **follows** the branch: `-u` moves to its newest
-  commit. `--tag=T` or `--commit=SHA` **pins**: `-u` leaves the package alone. `-u PACKAGE --tag=…`
-  (or `--branch`, `--commit`) changes the choice.
+  commit. `--tag=T` or `--hash=SHA` **pins**: `-u` leaves the package alone. `-u PACKAGE --tag=…`
+  (or `--branch`, `--hash`) changes the choice.
 - `-u` without names updates every package of the scope.
+- `-i` without a URL installs the packages `config.toml` lists whose checkout is missing, each at its
+  recorded commit, and leaves the installed ones as they are ("already installed at …; left alone").
+  It is what a user runs after cloning a project; `-u` would also move the packages that follow a
+  branch. `-u` installs missing checkouts the same way.
 - `--uninstall PACKAGE` removes the checkout and the config entry.
 - In the project scope, only `config.toml` is committed; `.larktools/installed/` is gitignored. After a
-  clone, `larktools -u` installs the packages listed in `config.toml` that are missing. A command from
-  a package that is not installed fails with "package `markdown` is not installed: run larktools -u".
+  clone, `larktools -i` installs the packages listed in `config.toml` that are missing. A command from
+  a package that is not installed fails with "package `markdown` is not installed: run larktools -i"
+  (`larktools -g -i` for a user-scope package).
   larktools never fetches on its own (D68).
-- [proposed] Details of the implementation:
-  - `-i` refuses a package that is already installed in the scope (use `-u`), and a repository with
-    neither `commands/` nor `lib/`; a failed install leaves nothing behind.
-  - In the project scope, larktools adds `/installed/` to `.larktools/.gitignore`.
-  - `-u` refuses a checkout with local changes. A missing checkout is cloned at the commit recorded in
-    `config.toml`; `-u PACKAGE --branch=B` (or `--tag`, `--commit`) moves it as well.
-  - `--branch`, `--tag`, `--commit` may follow the package names: `-u greet --tag v1`.
-  - A `git` failure (network, unknown ref) exits 4; a bad request exits 3.
+- `-i` refuses a package that is already installed in the scope (use `-u`), and a repository with
+  neither `commands/` nor `lib/`; a failed install leaves nothing behind. When the name is taken by a
+  package from another URL, the message names that URL and suggests `--name=N`.
+- In the project scope, larktools adds `/installed/` to `.larktools/.gitignore`.
+- A missing checkout is cloned by `-u` at the commit recorded in `config.toml`;
+  `-u PACKAGE --branch=B` (or `--tag`, `--hash`) moves it as well.
+- `--branch`, `--tag`, `--hash` may follow the package names: `-u greet --tag v1`.
+- A `git` failure (network, unknown ref) exits 4; a bad request exits 3.
 
-### 8.2 Dependencies between packages [decided] (D69)
+### 8.2 Installed packages are not edited in place [decided] (D70, D71)
+
+A package is used only as installed. Before any code of a package runs (its command, or a library
+loaded from it), larktools checks the checkout; it must be exactly the commit recorded as `hash` in
+`config.toml`, with no local changes. Otherwise the command stops (exit 2) before running any of it,
+and `-u` refuses to touch the checkout (exit 3):
+
+```
+package `greet` has local changes (commands/hello.star). larktools runs a package only exactly as
+installed. Delete .larktools/installed/greet and run larktools -i to restore it; or, if you develop
+the package, set `develop = true` in [packages.greet] of .larktools/config.toml
+```
+
+What counts as a change is anything `git status` shows, a file that is not part of the repository
+included, and a checked-out commit other than `hash`. A directory under `installed/` that
+`config.toml` does not list is refused the same way.
+
+**Fingerprint.** `-i` and `-u` record a blake3 fingerprint of the package's files as `blake3` in the
+entry. It covers every file except `.git`, by relative path and content, with CRLF read as LF so that
+a Windows checkout gives the same value. `config.toml` is committed in a project, so a changed
+fingerprint shows in review, as `develop` does. Before a package runs, larktools compares the files with it; when they match, git is not run.
+When they differ, or no fingerprint is recorded, git checks the clone; if it passes (a clean clone at
+the recorded commit), larktools records the new fingerprint and says so on stderr. Without git on PATH
+such a package is refused, and the message names the switches below.
+
+**Switching the check off.** `verify = false` at the top of the project's `.larktools/config.toml`
+(this project), at the top of `~/.larktools/config.toml` (every project of the user), or in a
+package's entry (that package) turns the check off. `-u` still refuses a checkout with local changes:
+it would move them.
+
+**Developers.** The exception is the package's developer: with `develop = true` in the package's
+entry, local changes and another commit are allowed, and `-u` leaves the package alone, so the
+developer edits and tests in place. The package directory must still be a git clone of its own; a developer who works without git
+sets `nogit = true` as well (`nogit` without `develop` is a config error). `develop` and `nogit` are
+accepted only in a project's own `.larktools/config.toml`: a developer develops a package installed in
+a project, not in the user scope. Each refusal says which flags would allow it:
+
+```
+package `greet` is not a git checkout: .larktools/installed/greet has no .git of its own. larktools
+runs a package only as installed by larktools -i: a git clone at the commit recorded in
+.larktools/config.toml. Delete .larktools/installed/greet and run larktools -i to install it. If you
+develop the package there without git, set both `develop = true` and `nogit = true` in
+[packages.greet] of .larktools/config.toml
+```
+
+```
+package `greet` is marked `develop = true`, but .larktools/installed/greet is not a git checkout (it
+has no .git of its own). `develop = true` allows local changes in a git clone of the package; it does
+not allow files without git. If you develop the package without git on purpose, add `nogit = true` to
+[packages.greet] of .larktools/config.toml; otherwise delete .larktools/installed/greet and run
+larktools -i
+```
+
+Exit codes: 2 when a run is refused, 3 when `-u` refuses.
+
+- [proposed] Details of the implementation:
+  - `git status` is run as `git status --porcelain --ignored --untracked-files=all`, so git-ignored
+    files count too. "A git clone of its own" means a `.git` in the package directory and git's top
+    level there, so git never answers for an enclosing repository.
+  - The check runs once per package per invocation. A developer's package is not checked for
+    changes; without `nogit`, a `.git` in its directory is all that is required, so it needs no git.
+  - `verify` must be `true` or `false`; anything else is a config error.
+
+### 8.3 Dependencies between packages [decided] (D69)
 
 Packages declare no dependencies, and larktools resolves none: installing a package never installs
 another. A package that uses another one names it in `load()`, `load("markdown::markdown.star", …)`,
@@ -226,15 +295,20 @@ Why: managing versions and dependencies (resolution, version ranges, conflicts, 
 and not worth it for the purpose. Packages are small collections of scripts;
 installing what a README lists is simple, and a missing package is reported precisely.
 
-### 8.3 `config.toml` [decided] (D67)
+### 8.4 `config.toml` [decided] (D67, D70)
 
 ```toml
 path = ["~/work/lark-scripts"]
+verify = false                  # optional: switch the package check off (§8.2)
 
 [packages.markdown]
 url = "git@github.com:verhas/larktools-markdown.git"
-branch = "main"                 # or: tag = "v1.2" / commit = "…"
-commit = "4f2c…"                # the checked-out commit
+branch = "main"                 # or: tag = "v1.2"; neither: pinned to hash
+hash = "4f2c…"                  # the checked-out commit
+blake3 = "9a1e…"                # fingerprint of the files (§8.2)
+develop = true                  # optional, project config only: the developer edits it in place
+nogit = true                    # optional, with develop: the directory need not be a git clone
+verify = false                  # optional: no check for this package (§8.2)
 ```
 
 ## 9. MCP [decided] (D31, D37, D67)
@@ -271,5 +345,4 @@ command-line option suppresses the question.
 
 ## 13. Open
 
-1. Review the [proposed] package details in §8.1, filled in while implementing the package
-   commands.
+1. Review the [proposed] implementation details of the package check in §8.2.

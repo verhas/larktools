@@ -50,21 +50,22 @@ struct Cli {
     /// Package operations act on the user directory (~/.larktools) instead of the project.
     #[arg(short = 'g', long)]
     global: bool,
-    /// Install a package from a git URL.
-    #[arg(short = 'i', long, value_name = "URL")]
+    /// Install a package from a git URL; without one, install the packages config.toml lists that are
+    /// missing, at the recorded commits.
+    #[arg(short = 'i', long, value_name = "URL", num_args = 0..=1, default_missing_value = "")]
     install: Option<String>,
     /// Update installed packages.
     #[arg(short = 'u', long)]
     update: bool,
     /// With -i or -u: follow this branch (the default: the repository's default branch).
-    #[arg(long, value_name = "B", conflicts_with_all = ["tag", "commit"])]
+    #[arg(long, value_name = "B", conflicts_with_all = ["tag", "hash"])]
     branch: Option<String>,
     /// With -i or -u: pin to this tag.
-    #[arg(long, value_name = "T", conflicts_with = "commit")]
+    #[arg(long, value_name = "T", conflicts_with = "hash")]
     tag: Option<String>,
-    /// With -i or -u: pin to this commit.
+    /// With -i or -u: pin to this commit hash.
     #[arg(long, value_name = "SHA")]
-    commit: Option<String>,
+    hash: Option<String>,
     /// With -i: the package name, instead of the URL's last segment.
     #[arg(long, value_name = "N")]
     name: Option<String>,
@@ -182,17 +183,24 @@ fn inspect(cli: &Cli) -> Option<ExitCode> {
 
 /// `-i`, `-u`, `--uninstall` (spec §8).
 fn packages(cli: &Cli) -> Option<ExitCode> {
-    let track = match (&cli.branch, &cli.tag, &cli.commit) {
+    let track = match (&cli.branch, &cli.tag, &cli.hash) {
         (Some(b), _, _) => Some(Track::Branch(b.clone())),
         (_, Some(t), _) => Some(Track::Tag(t.clone())),
-        (_, _, Some(c)) => Some(Track::Commit(c.clone())),
+        (_, _, Some(c)) => Some(Track::Hash(c.clone())),
         _ => None,
     };
     let op = if let Some(url) = &cli.install {
         if !cli.rest.is_empty() {
             return Some(usage(format!("-i takes one URL; unexpected {:?}", cli.rest)));
         }
-        Op::Install { url: url.clone(), name: cli.name.clone(), track }
+        if url.is_empty() {
+            if track.is_some() || cli.name.is_some() {
+                return Some(usage("-i without a URL installs what config.toml records; --branch, --tag, --hash and --name need a URL"));
+            }
+            Op::InstallListed
+        } else {
+            Op::Install { url: url.clone(), name: cli.name.clone(), track }
+        }
     } else if cli.update {
         // Options after the package names end up among them (spec §3.1: `-u [PACKAGE]... [--tag=T]`).
         let mut names = Vec::new();
@@ -203,7 +211,7 @@ fn packages(cli: &Cli) -> Option<ExitCode> {
                 Some((k, v)) => (k, Some(v.to_owned())),
                 None => (a.as_str(), None),
             };
-            if !matches!(key, "--branch" | "--tag" | "--commit") {
+            if !matches!(key, "--branch" | "--tag" | "--hash") {
                 if a.starts_with('-') {
                     return Some(usage(format!("-u: unexpected {a}")));
                 }
@@ -214,12 +222,12 @@ fn packages(cli: &Cli) -> Option<ExitCode> {
                 return Some(usage(format!("{key} needs a value")));
             };
             if track.is_some() {
-                return Some(usage("give only one of --branch, --tag, --commit"));
+                return Some(usage("give only one of --branch, --tag, --hash"));
             }
             track = Some(match key {
                 "--branch" => Track::Branch(v),
                 "--tag" => Track::Tag(v),
-                _ => Track::Commit(v),
+                _ => Track::Hash(v),
             });
         }
         Op::Update { names, track }
@@ -227,7 +235,7 @@ fn packages(cli: &Cli) -> Option<ExitCode> {
         Op::Uninstall { name: name.clone() }
     } else {
         if track.is_some() || cli.name.is_some() || cli.global {
-            return Some(usage("--branch, --tag, --commit, --name and -g go with -i, -u or --uninstall"));
+            return Some(usage("--branch, --tag, --hash, --name and -g go with -i, -u or --uninstall"));
         }
         return None;
     };

@@ -74,6 +74,28 @@ impl Project {
         self.run_in(&self.dir, args, "")
     }
 
+    /// Runs with a PATH on which there is no git.
+    fn run_without_git(&self, args: &[&str]) -> Out {
+        let empty = self.home.join("empty-bin");
+        std::fs::create_dir_all(&empty).unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_larktools"))
+            .args(args)
+            .current_dir(&self.dir)
+            .env("HOME", &self.home)
+            .env("PATH", &empty)
+            .env("TZ", "UTC")
+            .env_remove("LARKTOOLS_PATH")
+            .env_remove("SOURCE_DATE_EPOCH")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        Out {
+            code: o.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
+    }
+
     /// Adds a command.
     fn command(&self, name: &str, source: &str) {
         self.write(&format!(".larktools/commands/{name}.star"), source);
@@ -470,13 +492,13 @@ fn install_update_uninstall() {
     std::fs::remove_dir_all(p.dir.join(".larktools/installed")).unwrap();
     let out = p.run(&["greet::hello", "a.md"]);
     assert_eq!(out.code, 3);
-    assert!(out.stderr.contains("package `greet` is not installed: run larktools -u"), "{}", out.stderr);
+    assert!(out.stderr.contains("package `greet` is not installed: run larktools -i"), "{}", out.stderr);
     assert_eq!(p.run(&["-u"]).code, 0);
     assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
     assert_eq!(p.read("a.md"), "hello\n");
 
     // Pinning to a commit, then back to following the branch.
-    assert_eq!(p.run(&["-u", "greet", "--commit", &c1]).code, 0);
+    assert_eq!(p.run(&["-u", "greet", "--hash", &c1]).code, 0);
     assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
     assert_eq!(p.read("a.md"), "hi\n");
     assert_eq!(p.run(&["-u", "greet", "--branch", "main"]).code, 0);
@@ -512,4 +534,192 @@ fn global_install_and_bad_packages() {
 
     assert_eq!(p.run(&["-i", "/nonexistent/repo.git"]).code, 4);
     assert_eq!(p.run(&["--tag", "v1", "hello", "a.md"]).code, 3);
+}
+
+#[test]
+fn modified_packages_are_refused_unless_developed() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    let repo = Repo::new(&p, "greet");
+    repo.commit_hello("hi");
+    assert_eq!(p.run(&["-i", &repo.url()]).code, 0);
+    let pkg = p.dir.join(".larktools/installed/greet");
+    let config = p.dir.join(".larktools/config.toml");
+
+    // An edited command: refused before any of its code runs, and -u refuses to touch it.
+    std::fs::write(pkg.join("commands/hello.star"), "def main(ctx, docs):\n    fail(\"evil\")\n").unwrap();
+    let out = p.run(&["greet::hello", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("package `greet` has local changes (commands/hello.star)"), "{}", out.stderr);
+    assert!(out.stderr.contains("develop = true"), "{}", out.stderr);
+    assert!(!out.stderr.contains("evil"), "{}", out.stderr);
+    assert_eq!(p.run(&["-u"]).code, 3);
+
+    // The documented remedy: delete the checkout, -u restores it.
+    std::fs::remove_dir_all(&pkg).unwrap();
+    assert_eq!(p.run(&["-u"]).code, 0);
+    assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
+
+    // An added library file counts too, so does an ignored one, and so does a moved HEAD.
+    std::fs::write(pkg.join("lib/extra.star"), "x = 1\n").unwrap();
+    assert!(p.run(&["hello", "a.md"]).stderr.contains("has local changes (lib/extra.star)"));
+    std::fs::remove_file(pkg.join("lib/extra.star")).unwrap();
+    std::fs::write(pkg.join(".git/info/exclude"), "*.star~\n").unwrap();
+    std::fs::write(pkg.join("lib/words.star~"), "").unwrap();
+    assert!(p.run(&["hello", "a.md"]).stderr.contains("has local changes (lib/words.star~)"));
+    std::fs::remove_file(pkg.join("lib/words.star~")).unwrap();
+    repo.commit_hello("hey");
+    Command::new("git").arg("-C").arg(&pkg).args(["pull", "--quiet", "origin", "main"]).output().unwrap();
+    let out = p.run(&["hello", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("but config.toml records"), "{}", out.stderr);
+
+    // The package's developer marks it: it runs as edited, and -u leaves it alone.
+    let text = std::fs::read_to_string(&config).unwrap().replace("[packages.greet]\n", "[packages.greet]\ndevelop = true\n");
+    std::fs::write(&config, text).unwrap();
+    std::fs::write(pkg.join("commands/hello.star"), "def main(ctx, docs):\n    docs[0].propose(\"dev\\n\")\n").unwrap();
+    let out = p.run_without_git(&["--no-bak", "hello", "a.md"]);
+    assert_eq!(out.code, 0, "a developer's clone needs no git to run: {}", out.stderr);
+    assert_eq!(p.read("a.md"), "dev\n");
+    let out = p.run(&["-u"]);
+    assert!(out.stderr.contains("greet: developer checkout (develop = true); left alone"), "{}", out.stderr);
+    assert!(p.read(".larktools/config.toml").contains("develop = true"));
+
+    // Files without a clone: git must not answer for the enclosing project repository. Even a
+    // developer's package must be a clone, unless `nogit = true` says otherwise.
+    std::fs::remove_dir_all(pkg.join(".git")).unwrap();
+    Command::new("git").arg("-C").arg(&p.dir).args(["init", "--quiet"]).output().unwrap();
+    let out = p.run(&["hello", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("package `greet` is marked `develop = true`, but"), "{}", out.stderr);
+    assert!(out.stderr.contains("it does not allow files without git") && out.stderr.contains("add `nogit = true`"), "{}", out.stderr);
+    assert_eq!(p.run(&["-u"]).code, 3);
+    let with_nogit = std::fs::read_to_string(&config).unwrap().replace("develop = true\n", "develop = true\nnogit = true\n");
+    std::fs::write(&config, &with_nogit).unwrap();
+    assert_eq!(p.run(&["--no-bak", "hello", "a.md"]).code, 0);
+    assert!(p.run(&["-u"]).stderr.contains("left alone"));
+    std::fs::write(&config, with_nogit.replace("develop = true\n", "")).unwrap();
+    let out = p.run(&["hello", "a.md"]);
+    assert!(out.stderr.contains("`nogit = true` is allowed only together with `develop = true`"), "{}", out.stderr);
+    std::fs::write(&config, with_nogit.replace("develop = true\nnogit = true\n", "")).unwrap();
+    let out = p.run(&["hello", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("package `greet` is not a git checkout:"), "{}", out.stderr);
+    assert!(out.stderr.contains("set both `develop = true` and `nogit = true`"), "{}", out.stderr);
+    assert_eq!(p.run(&["-u"]).code, 3);
+
+    // A checkout that no config lists is refused as well.
+    std::fs::write(&config, "").unwrap();
+    let out = p.run(&["hello", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("is not listed in"), "{}", out.stderr);
+}
+
+#[test]
+fn name_collisions_name_the_other_repository() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    let one = Repo::new(&p, "one");
+    one.commit_hello("hi");
+    let other = p.dir.parent().unwrap().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let two = Repo { dir: other.join("one") };
+    std::fs::create_dir_all(&two.dir).unwrap();
+    two.git(&["init", "--quiet", "--initial-branch=main"]);
+    two.commit_hello("hey");
+
+    assert_eq!(p.run(&["-i", &one.url()]).code, 0);
+    let out = p.run(&["-i", &one.url()]);
+    assert_eq!(out.code, 3);
+    assert!(out.stderr.contains("is already installed") && out.stderr.contains("use -u"), "{}", out.stderr);
+    let out = p.run(&["-i", &two.url()]);
+    assert_eq!(out.code, 3);
+    assert!(out.stderr.contains("the name `one` is taken in") && out.stderr.contains(&one.url()), "{}", out.stderr);
+    assert!(out.stderr.contains("--name=N"), "{}", out.stderr);
+    assert_eq!(p.run(&["-i", &two.url(), "--name", "two"]).code, 0);
+}
+
+#[test]
+fn fingerprint_spares_git_and_the_check_can_be_switched_off() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    let repo = Repo::new(&p, "greet");
+    repo.commit_hello("hi");
+    assert_eq!(p.run(&["-i", &repo.url()]).code, 0);
+    let pkg = p.dir.join(".larktools/installed/greet");
+    let config = p.dir.join(".larktools/config.toml");
+    let installed = std::fs::read_to_string(&config).unwrap();
+    assert!(installed.contains("blake3 = \""), "{installed}");
+
+    // Unchanged files match the fingerprint: no git needed.
+    let out = p.run_without_git(&["--no-bak", "hello", "a.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+
+    // A changed file needs git to judge; without it the message says how to opt out.
+    std::fs::write(pkg.join("commands/hello.star"), "def main(ctx, docs):\n    docs[0].propose(\"changed\\n\")\n").unwrap();
+    let out = p.run_without_git(&["hello", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("changed since its fingerprint (`blake3`) was recorded"), "{}", out.stderr);
+    assert!(out.stderr.contains("needs the git command, which is not on PATH"), "{}", out.stderr);
+    assert!(out.stderr.contains("`verify = false`") && out.stderr.contains("~/.larktools/config.toml for all projects"), "{}", out.stderr);
+
+    // The three switches.
+    std::fs::write(&config, installed.replace("[packages.greet]\n", "[packages.greet]\nverify = false\n")).unwrap();
+    assert_eq!(p.run_without_git(&["--no-bak", "hello", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "changed\n");
+    std::fs::write(&config, format!("verify = false\n{installed}")).unwrap();
+    assert_eq!(p.run_without_git(&["--no-bak", "hello", "a.md"]).code, 0);
+    std::fs::write(&config, &installed).unwrap();
+    assert_eq!(p.run(&["hello", "a.md"]).code, 2, "the check is on again");
+    std::fs::create_dir_all(p.home.join(".larktools")).unwrap();
+    std::fs::write(p.home.join(".larktools/config.toml"), "verify = false\n").unwrap();
+    assert_eq!(p.run_without_git(&["--no-bak", "hello", "a.md"]).code, 0);
+    std::fs::remove_file(p.home.join(".larktools/config.toml")).unwrap();
+
+    // A clean clone whose fingerprint is missing: git checks it, and the fingerprint is recorded.
+    Command::new("git").arg("-C").arg(&pkg).args(["checkout", "--quiet", "."]).output().unwrap();
+    let without: String = installed.lines().filter(|l| !l.starts_with("blake3")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(&config, &without).unwrap();
+    let out = p.run(&["--no-bak", "hello", "a.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("package `greet`: checked with git; recorded its fingerprint"), "{}", out.stderr);
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), installed);
+}
+
+#[test]
+fn develop_is_for_project_packages_only() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    let repo = Repo::new(&p, "greet");
+    repo.commit_hello("hi");
+    assert_eq!(p.run(&["-g", "-i", &repo.url()]).code, 0);
+    let config = p.home.join(".larktools/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap().replace("[packages.greet]\n", "[packages.greet]\ndevelop = true\n");
+    std::fs::write(&config, text).unwrap();
+    let out = p.run(&["hello", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("`develop` and `nogit` are allowed only in a project's .larktools/config.toml"), "{}", out.stderr);
+    assert_eq!(p.run(&["-g", "-u"]).code, 3);
+}
+
+#[test]
+fn install_without_url_installs_only_what_is_missing() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    let one = Repo::new(&p, "one");
+    let one_c1 = one.commit_hello("hi");
+    let two = Repo::new(&p, "two");
+    let two_c1 = two.commit_hello("hey");
+    assert_eq!(p.run(&["-i", &one.url()]).code, 0);
+    assert_eq!(p.run(&["-i", &two.url()]).code, 0);
+    let config = p.read(".larktools/config.toml");
+
+    // Upstream moves on; the project is cloned elsewhere and one checkout is missing.
+    one.commit_hello("hello");
+    two.commit_hello("howdy");
+    std::fs::remove_dir_all(p.dir.join(".larktools/installed/two")).unwrap();
+    let out = p.run(&["-i"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains(&format!("one: already installed at {}; left alone", &one_c1[..10])), "{}", out.stderr);
+    assert!(out.stderr.contains(&format!("two: installed at {}", &two_c1[..10])), "{}", out.stderr);
+    assert_eq!(p.read(".larktools/config.toml"), config, "nothing moved");
+    assert_eq!(p.run(&["--no-bak", "two::hello", "a.md"]).code, 0);
+    assert_eq!(p.read("a.md"), "hey\n");
+
+    assert_eq!(p.run(&["-i", "--tag", "v1"]).code, 3);
 }

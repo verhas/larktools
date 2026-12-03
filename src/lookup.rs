@@ -39,7 +39,7 @@ pub enum LookupError {
     /// `config.toml` cannot be read.
     Config(String),
     /// A package listed in a `config.toml` but not checked out (D68).
-    NotInstalled(String),
+    NotInstalled(String, &'static str),
 }
 
 impl fmt::Display for LookupError {
@@ -59,7 +59,7 @@ impl fmt::Display for LookupError {
                 write!(f, "`{name}` is ambiguous; use one of: {}", candidates.join(", "))
             }
             LookupError::Config(m) => f.write_str(m),
-            LookupError::NotInstalled(p) => write!(f, "package `{p}` is not installed: run larktools -u"),
+            LookupError::NotInstalled(p, cmd) => write!(f, "package `{p}` is not installed: run {cmd}"),
         }
     }
 }
@@ -73,7 +73,7 @@ pub fn valid_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// The search path entries of a scope's `config.toml` (spec §4.3, §8.3).
+/// The search path entries of a scope's `config.toml` (spec §4.3, §8.4).
 fn config_path(scope_dir: &Path, home: Option<&Path>) -> Result<Vec<PathBuf>, LookupError> {
     let file = scope_dir.join("config.toml");
     let Ok(text) = std::fs::read_to_string(&file) else { return Ok(Vec::new()) };
@@ -153,6 +153,12 @@ fn packages(scope: &Scope) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// The command that installs `package` when a config lists it but its checkout is missing (D68).
+fn install_hint(scopes: &[Scope], package: &str) -> Option<&'static str> {
+    let s = scopes.iter().find(|s| crate::packages::listed(&s.dir, package))?;
+    Some(if s.label == "project" { "larktools -i" } else { "larktools -g -i" })
+}
+
 /// Finds a command by name (spec §4.2).
 pub fn find_command(scopes: &[Scope], name: &str) -> Result<CommandRef, LookupError> {
     let (package, command) = match name.split_once("::") {
@@ -198,9 +204,9 @@ pub fn find_command(scopes: &[Scope], name: &str) -> Result<CommandRef, LookupEr
         }
     }
     if let Some(p) = package
-        && scopes.iter().any(|s| crate::packages::listed(&s.dir, p))
+        && let Some(cmd) = install_hint(scopes, p)
     {
-        return Err(LookupError::NotInstalled(p.to_owned()));
+        return Err(LookupError::NotInstalled(p.to_owned(), cmd));
     }
     Err(LookupError::Unknown { name: name.to_owned(), searched: scopes.iter().map(|s| s.dir.clone()).collect() })
 }
@@ -318,8 +324,8 @@ pub fn resolve_library(scopes: &[Scope], from: &Path, spec: &str) -> Result<Path
         let who = from.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         return Err(if installed {
             format!("load(\"{spec}\"): package `{package}` has no lib/{lib}")
-        } else if scopes.iter().any(|s| crate::packages::listed(&s.dir, package)) {
-            format!("`{who}` loads `{spec}`, but package `{package}` is not installed: run larktools -u")
+        } else if let Some(cmd) = install_hint(scopes, package) {
+            format!("`{who}` loads `{spec}`, but package `{package}` is not installed: run {cmd}")
         } else {
             format!("`{who}` loads `{spec}`, but package `{package}` is not installed")
         });
@@ -348,11 +354,12 @@ pub struct Libraries<'a> {
     globals: &'a Globals,
     cache: RefCell<HashMap<PathBuf, FrozenModule>>,
     loading: RefCell<Vec<PathBuf>>,
+    verified: RefCell<Vec<PathBuf>>,
 }
 
 impl<'a> Libraries<'a> {
     pub fn new(scopes: &'a [Scope], globals: &'a Globals) -> Self {
-        Libraries { scopes, globals, cache: RefCell::new(HashMap::new()), loading: RefCell::new(Vec::new()) }
+        Libraries { scopes, globals, cache: RefCell::new(HashMap::new()), loading: RefCell::new(Vec::new()), verified: RefCell::new(Vec::new()) }
     }
 
     /// The loader for code in the file `from`.
@@ -360,10 +367,22 @@ impl<'a> Libraries<'a> {
         Scoped { libraries: self, from }
     }
 
+    /// Refuses code from a package checkout that is not exactly as installed (D70); once per package.
+    fn verify(&self, file: &Path) -> Result<(), String> {
+        let Some(dir) = package_dir(file) else { return Ok(()) };
+        if self.verified.borrow().contains(&dir) {
+            return Ok(());
+        }
+        crate::packages::verify(&dir, self.scopes)?;
+        self.verified.borrow_mut().push(dir);
+        Ok(())
+    }
+
     fn load_path(&self, path: PathBuf) -> Result<FrozenModule, String> {
         if let Some(m) = self.cache.borrow().get(&path) {
             return Ok(m.clone());
         }
+        self.verify(&path)?;
         if self.loading.borrow().contains(&path) {
             let mut chain: Vec<String> = self.loading.borrow().iter().map(|p| p.display().to_string()).collect();
             chain.push(path.display().to_string());
@@ -414,6 +433,7 @@ pub struct LoadedCommand {
 
 /// Evaluates a command's file. Errors are Starlark messages (exit 2).
 pub fn load_command(cmd: &CommandRef, libraries: &Libraries) -> Result<LoadedCommand, String> {
+    libraries.verify(&cmd.file)?;
     let source = std::fs::read_to_string(&cmd.file).map_err(|e| format!("{}: {e}", cmd.file.display()))?;
     let ast = lang::parse(&cmd.file.display().to_string(), &source).map_err(|e| e.message)?;
     let scoped = libraries.loader_for(cmd.file.clone());

@@ -6,11 +6,17 @@
 //! ```toml
 //! [packages.markdown]
 //! url = "git@github.com:verhas/larktools-markdown.git"
-//! branch = "main"      # follows the branch; or tag = "v1.2"; neither: pinned to `commit`
-//! commit = "4f2c…"     # the checked-out commit
+//! branch = "main"      # follows the branch; or tag = "v1.2"; neither: pinned to `hash`
+//! hash = "4f2c…"       # the checked-out commit
+//! blake3 = "9a1e…"     # fingerprint of the checked-out files, for the check without git (D71)
+//! develop = true       # optional, project scope only: the package's developer edits it in place (D70)
+//! nogit = true         # optional, with develop: the developer's files are not a git clone
+//! verify = false       # optional: no check for this package (D71); also top level, for all
 //! ```
 //!
-//! larktools fetches only when asked to, by these commands.
+//! larktools fetches only when asked to, by these commands. A checkout is used only as installed:
+//! a checkout with local changes, or at another commit than `hash`, is refused unless `develop = true`
+//! ([`verify`], D70).
 
 use std::fmt;
 use std::io::Write;
@@ -20,7 +26,7 @@ use std::process::Command;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::exit;
-use crate::lookup::valid_name;
+use crate::lookup::{Scope, valid_name};
 
 /// What a package follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,8 +35,8 @@ pub enum Track {
     Branch(String),
     /// Pinned to a tag.
     Tag(String),
-    /// Pinned to a commit.
-    Commit(String),
+    /// Pinned to a commit hash.
+    Hash(String),
 }
 
 impl fmt::Display for Track {
@@ -38,7 +44,7 @@ impl fmt::Display for Track {
         match self {
             Track::Branch(b) => write!(f, "branch {b}"),
             Track::Tag(t) => write!(f, "tag {t}"),
-            Track::Commit(c) => write!(f, "commit {}", short(c)),
+            Track::Hash(c) => write!(f, "hash {}", short(c)),
         }
     }
 }
@@ -50,13 +56,23 @@ pub struct Entry {
     pub url: String,
     pub track: Track,
     /// The checked-out commit.
-    pub commit: String,
+    pub hash: String,
+    /// The package's developer edits the checkout in place (D70).
+    pub develop: bool,
+    /// With `develop`: the package directory need not be a git clone.
+    pub nogit: bool,
+    /// `verify = false` switches the check off for this package (D71).
+    pub verify: bool,
+    /// The recorded fingerprint of the checkout ([`fingerprint`]), empty if none.
+    pub blake3: String,
 }
 
 /// A package operation.
 #[derive(Debug, Clone)]
 pub enum Op {
     Install { url: String, name: Option<String>, track: Option<Track> },
+    /// `-i` without a URL: install what the config lists and is missing, at the recorded commits.
+    InstallListed,
     Update { names: Vec<String>, track: Option<Track> },
     Uninstall { name: String },
 }
@@ -119,15 +135,26 @@ pub fn entries(doc: &DocumentMut) -> Result<Vec<Entry>, String> {
         let t = item.as_table_like().ok_or_else(|| format!("packages.{name} must be a table"))?;
         let get = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_owned);
         let url = get("url").ok_or_else(|| format!("packages.{name}: no url"))?;
-        let commit = get("commit").unwrap_or_default();
+        let hash = get("hash").unwrap_or_default();
+        let flag = |k: &str, default: bool| -> Result<bool, String> {
+            match t.get(k) {
+                None => Ok(default),
+                Some(v) => v.as_bool().ok_or_else(|| format!("packages.{name}: `{k}` must be true or false")),
+            }
+        };
+        let (develop, nogit, verify) = (flag("develop", false)?, flag("nogit", false)?, flag("verify", true)?);
+        let blake3 = get("blake3").unwrap_or_default();
+        if nogit && !develop {
+            return Err(format!("packages.{name}: `nogit = true` is allowed only together with `develop = true`"));
+        }
         let track = match (get("branch"), get("tag")) {
             (Some(b), None) => Track::Branch(b),
             (None, Some(tg)) => Track::Tag(tg),
-            (None, None) if !commit.is_empty() => Track::Commit(commit.clone()),
-            (None, None) => return Err(format!("packages.{name}: needs branch, tag or commit")),
+            (None, None) if !hash.is_empty() => Track::Hash(hash.clone()),
+            (None, None) => return Err(format!("packages.{name}: needs branch, tag or hash")),
             (Some(_), Some(_)) => return Err(format!("packages.{name}: branch and tag both given")),
         };
-        out.push(Entry { name: name.to_owned(), url, track, commit });
+        out.push(Entry { name: name.to_owned(), url, track, hash, develop, nogit, verify, blake3 });
     }
     Ok(out)
 }
@@ -139,22 +166,103 @@ fn put_entry(doc: &mut DocumentMut, e: &Entry) {
         doc.insert("packages", Item::Table(t));
     }
     let packages = doc["packages"].as_table_mut().expect("packages is a table");
-    let mut t = Table::new();
+    if !packages.get(&e.name).is_some_and(|i| i.is_table()) {
+        packages.insert(&e.name, Item::Table(Table::new()));
+    }
+    // Updated in place: other keys (`develop`, `nogit`, `verify`), their order and comments stay.
+    let t = packages[&e.name].as_table_mut().expect("a table");
     t.insert("url", value(e.url.as_str()));
     match &e.track {
         Track::Branch(b) => {
+            t.remove("tag");
             t.insert("branch", value(b.as_str()));
         }
         Track::Tag(tg) => {
+            t.remove("branch");
             t.insert("tag", value(tg.as_str()));
         }
-        Track::Commit(_) => {}
+        Track::Hash(_) => {
+            t.remove("branch");
+            t.remove("tag");
+        }
     }
-    t.insert("commit", value(e.commit.as_str()));
-    packages.insert(&e.name, Item::Table(t));
+    t.insert("hash", value(e.hash.as_str()));
+    if !e.blake3.is_empty() {
+        t.insert("blake3", value(e.blake3.as_str()));
+    }
 }
 
-/// Whether a scope's config lists `package` (for "run larktools -u", D68).
+/// `develop` and `nogit` are honoured only in a project's own `.larktools/config.toml` (D71).
+fn check_flags(entry: &Entry, project: bool, scope: &Path) -> Result<(), String> {
+    if !project && (entry.develop || entry.nogit) {
+        return Err(format!(
+            "[packages.{}] of {}: `develop` and `nogit` are allowed only in a project's .larktools/config.toml; \
+             develop a package installed in a project",
+            entry.name,
+            config_file(scope).display()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a scope's config switches the check off for all packages (`verify = false`, D71).
+fn switched_off(scope: &Path) -> Result<bool, String> {
+    let doc = load_config(scope).map_err(|e| e.message)?;
+    match doc.get("verify") {
+        None => Ok(false),
+        Some(v) => match v.as_bool() {
+            Some(b) => Ok(!b),
+            None => Err(format!("{}: `verify` must be true or false", config_file(scope).display())),
+        },
+    }
+}
+
+/// The fingerprint of a package directory: a blake3 hash over every file but `.git`, by relative path
+/// and content (CRLF read as LF, so a Windows checkout gives the same value). Any change, a new file
+/// included, changes it (D71).
+pub fn fingerprint(dir: &Path) -> std::io::Result<String> {
+    fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let path = e.path();
+            if dir == root && e.file_name() == ".git" {
+                continue;
+            }
+            if e.file_type()?.is_dir() {
+                collect(root, &path, out)?;
+            } else {
+                let rel = path.strip_prefix(root).expect("under root");
+                out.push(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    collect(dir, dir, &mut files)?;
+    files.sort();
+    let mut h = blake3::Hasher::new();
+    for rel in files {
+        let path = dir.join(&rel);
+        let bytes = if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
+            std::fs::read_link(&path)?.to_string_lossy().into_owned().into_bytes()
+        } else {
+            std::fs::read(&path)?
+        };
+        let mut norm = Vec::with_capacity(bytes.len());
+        for (i, b) in bytes.iter().enumerate() {
+            if !(*b == b'\r' && bytes.get(i + 1) == Some(&b'\n')) {
+                norm.push(*b);
+            }
+        }
+        h.update(&(rel.len() as u64).to_le_bytes());
+        h.update(rel.as_bytes());
+        h.update(&(norm.len() as u64).to_le_bytes());
+        h.update(&norm);
+    }
+    Ok(h.finalize().to_hex().to_string())
+}
+
+/// Whether a scope's config lists `package` (for "run larktools -i", D68).
 pub fn listed(scope: &Path, package: &str) -> bool {
     load_config(scope).ok().and_then(|d| entries(&d).ok()).is_some_and(|es| es.iter().any(|e| e.name == package))
 }
@@ -195,7 +303,7 @@ fn checkout(dir: &Path, track: &Track) -> Result<String, PkgError> {
             git(Some(dir), &["fetch", "--quiet", "--tags", "origin"])?;
             git(Some(dir), &["checkout", "--quiet", "--detach", &format!("refs/tags/{t}")])?;
         }
-        Track::Commit(c) => {
+        Track::Hash(c) => {
             if git(Some(dir), &["cat-file", "-e", &format!("{c}^{{commit}}")]).is_err() {
                 git(Some(dir), &["fetch", "--quiet", "origin"])?;
             }
@@ -214,11 +322,152 @@ fn clone(url: &str, dir: &Path) -> Result<(), PkgError> {
     Ok(())
 }
 
-fn require_clean(dir: &Path, name: &str) -> Result<(), PkgError> {
-    if !git(Some(dir), &["status", "--porcelain"])?.is_empty() {
-        return Err(usage(format!("{name}: {} has local changes; commit or discard them first", dir.display())));
+/// Whether `dir` is a git clone of its own. Without this check git would answer for an enclosing
+/// repository (the project, or a home directory kept in git).
+fn own_clone(dir: &Path) -> bool {
+    dir.join(".git").exists()
+        && git(Some(dir), &["rev-parse", "--show-toplevel"])
+            .ok()
+            .and_then(|top| std::fs::canonicalize(top).ok())
+            .is_some_and(|top| std::fs::canonicalize(dir).is_ok_and(|d| d == top))
+}
+
+/// Checks the package directory `dir` against its entry (D70). The error explains what is wrong and
+/// what to do.
+fn check(scope: &Path, project: bool, dir: &Path, entry: &Entry) -> Result<(), String> {
+    let name = &entry.name;
+    let install = if project { "larktools -i" } else { "larktools -g -i" };
+    let config = config_file(scope);
+    let (d, c) = (dir.display(), config.display());
+    if !own_clone(dir) {
+        if entry.develop && entry.nogit {
+            return Ok(());
+        }
+        return Err(if entry.develop {
+            format!(
+                "package `{name}` is marked `develop = true`, but {d} is not a git checkout (it has no .git of \
+                 its own). `develop = true` allows local changes in a git clone of the package; it does not \
+                 allow files without git. If you develop the package without git on purpose, add \
+                 `nogit = true` to [packages.{name}] of {c}; otherwise delete {d} and run {install}"
+            )
+        } else {
+            format!(
+                "package `{name}` is not a git checkout: {d} has no .git of its own. larktools runs a package \
+                 only as installed by larktools -i: a git clone at the commit recorded in {c}. Delete {d} and \
+                 run {install} to install it. If you develop the package there without git, set both \
+                 `develop = true` and `nogit = true` in [packages.{name}] of {c}"
+            )
+        });
+    }
+    if entry.develop {
+        return Ok(());
+    }
+    match tampering(dir, entry).map_err(|e| e.message)? {
+        None => Ok(()),
+        Some(why) => Err(format!(
+            "package `{name}` {why}. larktools runs a package only exactly as installed. Delete {d} and run \
+             {install} to restore it; or, if you develop the package, set `develop = true` in \
+             [packages.{name}] of {c}"
+        )),
+    }
+}
+
+/// Why the clone `dir` is not exactly what `entry` installed, if it is not: local changes (modified,
+/// untracked or ignored files) or another commit than the recorded hash (D70).
+fn tampering(dir: &Path, entry: &Entry) -> Result<Option<String>, PkgError> {
+    let status = git(Some(dir), &["status", "--porcelain", "--ignored", "--untracked-files=all"])?;
+    if !status.is_empty() {
+        let files: Vec<&str> = status.lines().map(|l| l.trim_start().split_once(' ').map_or(l, |(_, f)| f.trim_start())).collect();
+        let more = if files.len() > 3 { format!(" and {} more", files.len() - 3) } else { String::new() };
+        return Ok(Some(format!("has local changes ({}{more})", files[..files.len().min(3)].join(", "))));
+    }
+    let at = head(dir)?;
+    if !entry.hash.is_empty() && at != entry.hash {
+        return Ok(Some(format!("is at {}, but config.toml records {}", short(&at), short(&entry.hash))));
+    }
+    Ok(None)
+}
+
+/// Checks a package before any of its code runs (D70, D71): it must be listed in its scope's
+/// `config.toml`, and the checkout must be a git clone at exactly the recorded commit, unless
+/// `develop = true` (local changes allowed) and `nogit = true` (no clone needed).
+///
+/// When the files' fingerprint equals the recorded `blake3`, git is not run. Otherwise git checks the
+/// clone and, if it passes, the new fingerprint is recorded (a note goes to stderr). `verify = false`
+/// in the entry, the project config or the user config switches all of it off.
+///
+/// `pkg_dir` is `<scope>/installed/<name>`; `scopes` are the lookup scopes (for `project`, `user`).
+pub fn verify(pkg_dir: &Path, scopes: &[Scope]) -> Result<(), String> {
+    let name = pkg_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let scope = pkg_dir.parent().and_then(Path::parent).ok_or_else(|| format!("{}: not a package", pkg_dir.display()))?;
+    let doc = load_config(scope).map_err(|e| e.message)?;
+    let entries = entries(&doc).map_err(|e| format!("{}: {e}", config_file(scope).display()))?;
+    let Some(entry) = entries.into_iter().find(|e| e.name == name) else {
+        return Err(format!(
+            "package `{name}` ({}) is not listed in {}; install packages with larktools -i",
+            pkg_dir.display(),
+            config_file(scope).display()
+        ));
+    };
+    let project = scopes.iter().any(|s| s.label == "project" && s.dir == scope);
+    check_flags(&entry, project, scope)?;
+    if !entry.verify {
+        return Ok(());
+    }
+    for s in scopes.iter().filter(|s| s.label == "project" || s.label == "user") {
+        if switched_off(&s.dir)? {
+            return Ok(());
+        }
+    }
+    if entry.develop {
+        // Changes are allowed; only "a clone of its own" is required, unless `nogit`. A `.git` in the
+        // directory is enough to tell, without running git. (Without one, `check` explains.)
+        if entry.nogit || pkg_dir.join(".git").exists() {
+            return Ok(());
+        }
+        return check(scope, project, pkg_dir, &entry);
+    }
+    let print = fingerprint(pkg_dir).ok();
+    if print.is_some() && print.as_deref() == Some(entry.blake3.as_str()) {
+        return Ok(());
+    }
+    if !git_available() {
+        let config = config_file(scope);
+        let why = if entry.blake3.is_empty() {
+            "has no recorded fingerprint (`blake3`), and checking it".to_owned()
+        } else {
+            "changed since its fingerprint (`blake3`) was recorded, and checking it".to_owned()
+        };
+        return Err(format!(
+            "package `{name}` {why} needs the git command, which is not on PATH. Install git, or switch \
+             the check off with `verify = false`: in [packages.{name}] of {} for this package, at the top \
+             of the project's .larktools/config.toml for this project, or at the top of \
+             ~/.larktools/config.toml for all projects",
+            config.display()
+        ));
+    }
+    check(scope, project, pkg_dir, &entry)?;
+    if let Some(print) = print {
+        // A clean clone at the recorded commit: record its fingerprint, so the next run needs no git.
+        let mut doc = load_config(scope).map_err(|e| e.message)?;
+        let mut e = entry.clone();
+        e.blake3 = print;
+        put_entry(&mut doc, &e);
+        save_config(scope, &doc).map_err(|e| e.message)?;
+        let verb = if entry.blake3.is_empty() { "recorded" } else { "updated" };
+        eprintln!("larktools: package `{name}`: checked with git; {verb} its fingerprint in {}", config_file(scope).display());
     }
     Ok(())
+}
+
+/// Whether the `git` command can be started.
+fn git_available() -> bool {
+    Command::new("git").arg("--version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok()
+}
+
+/// The `origin` URL of a checkout, if it has one.
+fn origin(dir: &Path) -> Option<String> {
+    git(Some(dir), &["remote", "get-url", "origin"]).ok().filter(|u| !u.is_empty())
 }
 
 /// A package checkout must look like a scope.
@@ -239,7 +488,8 @@ fn check_layout(dir: &Path, name: &str) -> Result<(), PkgError> {
 pub fn run(op: &Op, scope: &Path, project: bool, out: &mut dyn Write) -> Result<(), PkgError> {
     match op {
         Op::Install { url, name, track } => install(scope, project, url, name.as_deref(), track.clone(), out),
-        Op::Update { names, track } => update(scope, project, names, track.clone(), out),
+        Op::InstallListed => update(scope, project, &[], None, true, out),
+        Op::Update { names, track } => update(scope, project, names, track.clone(), false, out),
         Op::Uninstall { name } => uninstall(scope, name, out),
     }
 }
@@ -271,8 +521,24 @@ fn install(scope: &Path, project: bool, url: &str, name: Option<&str>, track: Op
     }
     let mut doc = load_config(scope)?;
     let dir = scope.join("installed").join(&name);
-    if dir.exists() || entries(&doc).map_err(usage)?.iter().any(|e| e.name == name) {
-        return Err(usage(format!("package `{name}` is already installed in {}; use -u to update it", scope.display())));
+    let listed = entries(&doc).map_err(usage)?.into_iter().find(|e| e.name == name);
+    let existing = listed.as_ref().map(|e| e.url.clone()).or_else(|| if dir.exists() { origin(&dir) } else { None });
+    match existing {
+        // The same repository again: a reinstallation attempt.
+        Some(u) if u == url => {
+            return Err(usage(format!("package `{name}` from {url} is already installed in {}; use -u to update it", scope.display())));
+        }
+        // Another repository has the name.
+        Some(u) => {
+            return Err(usage(format!(
+                "the name `{name}` is taken in {} by the package from {u}; give this one another name with --name=N",
+                scope.display()
+            )));
+        }
+        None if listed.is_some() || dir.exists() => {
+            return Err(usage(format!("{} already exists; give this package another name with --name=N", dir.display())));
+        }
+        None => {}
     }
     ensure_scope(scope, project)?;
     clone(url, &dir)?;
@@ -281,13 +547,14 @@ fn install(scope: &Path, project: bool, url: &str, name: Option<&str>, track: Op
             Some(t) => t,
             None => Track::Branch(git(Some(&dir), &["rev-parse", "--abbrev-ref", "HEAD"])?),
         };
-        let commit = checkout(&dir, &track)?;
+        let hash = checkout(&dir, &track)?;
         check_layout(&dir, &name)?;
         let track = match track {
-            Track::Commit(_) => Track::Commit(commit.clone()),
+            Track::Hash(_) => Track::Hash(hash.clone()),
             t => t,
         };
-        Ok(Entry { name: name.clone(), url: url.to_owned(), track, commit })
+        let blake3 = fingerprint(&dir).map_err(|e| file_error(format!("{}: {e}", dir.display())))?;
+        Ok(Entry { name: name.clone(), url: url.to_owned(), track, hash, develop: false, nogit: false, verify: true, blake3 })
     })();
     let entry = match result {
         Ok(e) => e,
@@ -298,15 +565,17 @@ fn install(scope: &Path, project: bool, url: &str, name: Option<&str>, track: Op
     };
     put_entry(&mut doc, &entry);
     save_config(scope, &doc)?;
-    let _ = writeln!(out, "{name}: installed at {} ({})", short(&entry.commit), entry.track);
+    let _ = writeln!(out, "{name}: installed at {} ({})", short(&entry.hash), entry.track);
     Ok(())
 }
 
-fn update(scope: &Path, project: bool, names: &[String], track: Option<Track>, out: &mut dyn Write) -> Result<(), PkgError> {
+/// `-u`, and with `only_missing` `-i` without a URL: that installs the missing checkouts and leaves
+/// the installed ones as they are.
+fn update(scope: &Path, project: bool, names: &[String], track: Option<Track>, only_missing: bool, out: &mut dyn Write) -> Result<(), PkgError> {
     let mut doc = load_config(scope)?;
     let all = entries(&doc).map_err(|e| usage(format!("{}: {e}", config_file(scope).display())))?;
     if track.is_some() && names.len() != 1 {
-        return Err(usage("--branch, --tag and --commit with -u need exactly one package name"));
+        return Err(usage("--branch, --tag and --hash with -u need exactly one package name"));
     }
     let chosen: Vec<Entry> = if names.is_empty() {
         all.clone()
@@ -327,14 +596,14 @@ fn update(scope: &Path, project: bool, names: &[String], track: Option<Track>, o
     ensure_scope(scope, project)?;
     for mut entry in chosen {
         let dir = scope.join("installed").join(&entry.name);
-        let before = entry.commit.clone();
+        let before = entry.hash.clone();
         let new_track = track.clone();
         if !dir.exists() {
             // Missing after a clone of the project: install exactly what the config records (D68).
             clone(&entry.url, &dir)?;
             let target = match &new_track {
                 Some(t) => t.clone(),
-                None if !entry.commit.is_empty() => Track::Commit(entry.commit.clone()),
+                None if !entry.hash.is_empty() => Track::Hash(entry.hash.clone()),
                 None => entry.track.clone(),
             };
             let installed = checkout(&dir, &target).inspect_err(|_| {
@@ -349,30 +618,44 @@ fn update(scope: &Path, project: bool, names: &[String], track: Option<Track>, o
             if let Some(t) = new_track {
                 entry.track = t;
             }
-            entry.commit = installed;
-            if let Track::Commit(_) = entry.track {
-                entry.track = Track::Commit(entry.commit.clone());
+            entry.hash = installed;
+            if let Track::Hash(_) = entry.track {
+                entry.track = Track::Hash(entry.hash.clone());
             }
+            entry.blake3 = fingerprint(&dir).map_err(|e| file_error(format!("{}: {e}", dir.display())))?;
             put_entry(&mut doc, &entry);
-            let _ = writeln!(out, "{}: installed at {} ({})", entry.name, short(&entry.commit), entry.track);
+            let _ = writeln!(out, "{}: installed at {} ({})", entry.name, short(&entry.hash), entry.track);
             continue;
         }
-        require_clean(&dir, &entry.name)?;
+        if only_missing {
+            let _ = writeln!(out, "{}: already installed at {}; left alone", entry.name, short(&entry.hash));
+            continue;
+        }
+        check_flags(&entry, project, scope).map_err(usage)?;
+        check(scope, project, &dir, &entry).map_err(usage)?;
+        if entry.develop {
+            let _ = writeln!(out, "{}: developer checkout (develop = true); left alone", entry.name);
+            continue;
+        }
+        let print = |dir: &Path| fingerprint(dir).map_err(|e| file_error(format!("{}: {e}", dir.display())));
         if let Some(t) = new_track {
             entry.track = t;
         } else if !matches!(entry.track, Track::Branch(_)) {
             let _ = writeln!(out, "{}: pinned to {}; left alone", entry.name, entry.track);
+            entry.blake3 = print(&dir)?;
+            put_entry(&mut doc, &entry);
             continue;
         }
-        entry.commit = checkout(&dir, &entry.track)?;
-        if let Track::Commit(_) = entry.track {
-            entry.track = Track::Commit(entry.commit.clone());
+        entry.hash = checkout(&dir, &entry.track)?;
+        if let Track::Hash(_) = entry.track {
+            entry.track = Track::Hash(entry.hash.clone());
         }
+        entry.blake3 = print(&dir)?;
         put_entry(&mut doc, &entry);
-        if before == entry.commit {
-            let _ = writeln!(out, "{}: up to date at {} ({})", entry.name, short(&entry.commit), entry.track);
+        if before == entry.hash {
+            let _ = writeln!(out, "{}: up to date at {} ({})", entry.name, short(&entry.hash), entry.track);
         } else {
-            let _ = writeln!(out, "{}: {} -> {} ({})", entry.name, short(&before), short(&entry.commit), entry.track);
+            let _ = writeln!(out, "{}: {} -> {} ({})", entry.name, short(&before), short(&entry.hash), entry.track);
         }
     }
     save_config(scope, &doc)
@@ -403,6 +686,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fingerprints() {
+        let dir = std::env::temp_dir().join(format!("larktools-fp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("lib/a.star"), "x = 1\n").unwrap();
+        let first = fingerprint(&dir).unwrap();
+        std::fs::write(dir.join("lib/a.star"), "x = 1\r\n").unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "anything").unwrap();
+        assert_eq!(fingerprint(&dir).unwrap(), first, "CRLF and .git do not count");
+        std::fs::write(dir.join("junk"), "").unwrap();
+        assert_ne!(fingerprint(&dir).unwrap(), first, "a new file does");
+        std::fs::remove_file(dir.join("junk")).unwrap();
+        std::fs::rename(dir.join("lib/a.star"), dir.join("lib/b.star")).unwrap();
+        assert_ne!(fingerprint(&dir).unwrap(), first, "so does a rename");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn names_from_urls() {
         assert_eq!(name_from_url("git@github.com:verhas/larktools-markdown.git").as_deref(), Some("larktools-markdown"));
         assert_eq!(name_from_url("https://example.org/x/md/").as_deref(), Some("md"));
@@ -413,13 +715,13 @@ mod tests {
     #[test]
     fn config_round_trip_keeps_other_content() {
         let mut doc: DocumentMut = "# my config\npath = [\"~/x\"]\n".parse().unwrap();
-        let e = Entry { name: "md".into(), url: "u".into(), track: Track::Tag("v1".into()), commit: "abc".into() };
+        let e = Entry { name: "md".into(), url: "u".into(), track: Track::Tag("v1".into()), hash: "abc".into(), develop: false, nogit: false, verify: true, blake3: String::new() };
         put_entry(&mut doc, &e);
         let text = doc.to_string();
         assert!(text.starts_with("# my config\npath = [\"~/x\"]\n"), "{text}");
-        assert!(text.contains("[packages.md]\nurl = \"u\"\ntag = \"v1\"\ncommit = \"abc\"\n"), "{text}");
+        assert!(text.contains("[packages.md]\nurl = \"u\"\ntag = \"v1\"\nhash = \"abc\"\n"), "{text}");
         assert_eq!(entries(&doc).unwrap(), vec![e]);
-        let pinned: DocumentMut = "[packages.p]\nurl = \"u\"\ncommit = \"c1\"\n".parse().unwrap();
-        assert_eq!(entries(&pinned).unwrap()[0].track, Track::Commit("c1".into()));
+        let pinned: DocumentMut = "[packages.p]\nurl = \"u\"\nhash = \"c1\"\n".parse().unwrap();
+        assert_eq!(entries(&pinned).unwrap()[0].track, Track::Hash("c1".into()));
     }
 }
