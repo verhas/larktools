@@ -147,6 +147,8 @@ impl Server {
             now,
             // Documents over MCP are paths on every OS: no shell is involved (spec §9).
             expand_globs: false,
+            // Aliases are for people typing commands; agents use the full names (D79).
+            aliases: false,
         };
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let mut stdin = std::io::empty();
@@ -235,8 +237,9 @@ fn status(code: u8) -> &'static str {
     }
 }
 
-/// The tool result: `status`, `exit_code`, `changed`, `diff` (mode diff), `messages` (what the
-/// command line prints on stderr: warnings, errors, `updated` lines).
+/// The tool result: `status`, `exit_code`, `changed`, `output` (what the command wrote with
+/// `ctx.output`, D78), `diff` (mode diff), `messages` (what the command line prints on stderr:
+/// warnings, errors, `updated` lines).
 fn result(mode: Mode, report: &run::Report, stdout: &[u8], stderr: &[u8]) -> CallToolResult {
     let messages: Vec<String> = String::from_utf8_lossy(stderr).lines().map(str::to_owned).collect();
     let mut value = json!({
@@ -245,6 +248,9 @@ fn result(mode: Mode, report: &run::Report, stdout: &[u8], stderr: &[u8]) -> Cal
         "changed": report.changed,
         "messages": messages,
     });
+    if !report.output.is_empty() {
+        value["output"] = Value::String(report.output.clone());
+    }
     if mode == Mode::Diff {
         value["diff"] = Value::String(String::from_utf8_lossy(stdout).into_owned());
     }

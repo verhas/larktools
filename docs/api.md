@@ -102,12 +102,13 @@ written as is.
 | `ctx.level` | the granted level, 1–3 (D4) |
 | `ctx.require(level=n, api=n)` | named arguments only; fail with "`<command>` needs -a`n`" unless `ctx.level >= level`, with "`<command>` needs larktools with script API `n`" unless `ctx.api >= api` (D59) |
 | `ctx.accept("UTF-8")` | fail unless every document is valid UTF-8 (D35) |
+| `ctx.output(text)` | writes `text` and a newline to the command's output: stdout, or `output` in the MCP result (§6, D78); needs `ctx.require(api=2)` |
 | `ctx.warn(message)` | a warning about no particular file (§6) |
 | `ctx.error(message)` | an error about no particular file; the script continues; nothing is written, exit 2 (D46, D57) |
 | `ctx.file(path)`, `ctx.exists(path)`, `ctx.glob(pattern)` | as on files (§3.1), `//` paths only (D41) |
 | `ctx.now` | the run's time, a time value (§4.1, D60) |
 | `ctx.command` | the name the command was invoked by: `number`, `markdown::ft` (D52) |
-| `ctx.api` | the script API version, an int; `1` in the first release (D52) |
+| `ctx.api` | the script API version, an int; `1` in the first release, `2` with `ctx.output` (D52, D78) |
 
 ### 4.1 Time (D54, D60, D62, D63)
 
@@ -228,6 +229,10 @@ start = int(start) if start != None else 1
 ## 6. Messages and failures (D36, D46, D55–D57)
 
 - `print(...)` writes to stderr.
+- `ctx.output(text)` is the command's answer, for commands that report rather than change (D78):
+  stdout after the run, or the MCP result's `output`. Shown when `main` runs to its end,
+  also if documents failed; not when the script stops, and not under `--check`. With `-` it takes the
+  place of the unchanged document on stdout; changing the document as well is an error.
 - `f.warn` / `f.error` print `path:line: warning: message` / `path:line: error: message`, the compiler
   format editors link to; `line` is 1-based and optional. `ctx.warn` / `ctx.error` print without a
   location.

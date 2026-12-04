@@ -84,7 +84,7 @@ Options need no declaration.
 ### 3.4 Filter mode [decided] (D23)
 
 `-` as the only document reads stdin and writes the result to stdout (unchanged input if the script
-proposes no change). The document's directory, for relative paths, is the current directory. `--diff` and
+proposes no change; the command's output instead, if it wrote any with `ctx.output`, D78). The document's directory, for relative paths, is the current directory. `--diff` and
 `--check` work as usual.
 
 ## 4. Commands, packages, libraries
@@ -125,7 +125,30 @@ package, the package's own `lib/` is searched first. `load("pkg::markdown.star",
 library. `load("./x.star", …)` and `load("../x.star", …)` are relative to the loading file. A library's
 top level may only define functions and constants. Load cycles are errors.
 
-### 4.5 Help [decided] (D25, D77)
+### 4.5 Aliases [decided] (D79)
+
+A package names short forms of its commands in the `[aliases]` table of the `config.toml` at its
+root; larktools reads it during lookup, without running a script:
+
+```toml
+[aliases]
+fg = "frontmatter-get"
+gs = "get-section"
+```
+
+- Aliases work on the command line only; MCP neither lists nor accepts them.
+- A command's help does not list its aliases; its docstring may.
+- A scope's own `config.toml` takes `[aliases]` too; its targets are names as typed
+  (`markdown::reflow`), a package's are its own commands.
+- An alias may carry options, `slb = "reflow --width=0"`; they come before the
+  user's, and the user's option of the same name wins. No documents.
+- A command always wins over an alias. Otherwise aliases are looked up as commands
+  (§4.2): scopes in order; in a scope its own aliases, then its packages'; one alias in several
+  packages of a scope is ambiguous (`pkg::fg` names one). An alias never names an alias.
+- `-l` lists the usable aliases after the commands; `-h ALIAS` names the command
+  and shows its help; `--which ALIAS` its file.
+
+### 4.6 Help [decided] (D25, D77)
 
 A command's module docstring is its help text (`-h COMMAND`), its MCP tool description, and its first
 line is its `-l` summary. A command without a docstring is listed with an empty summary.
@@ -163,6 +186,8 @@ The full reference is [api.md](api.md). In short:
   document's content was generated (`doc.time`); `--check` replays at that time (D62, D63).
 - `ctx.warn`, `ctx.error` for messages about no file (D46), `ctx.require(level=n, api=n)` (D59),
   `ctx.accept("UTF-8")`, `ctx.api`, `ctx.command` (D52).
+- `ctx.output(text)` writes the command's answer to stdout (MCP: `output`); not under `--check`
+  (D78).
 - Host modules: `re` (Python names, Rust syntax, D47), `text` (width, padding, normalisation, hot-loop
   helpers, D48, D53), `json`, `toml`/`yaml`/`xml` decode (D49, D65), `path`, `hash` (D50), `time.parse` (D60).
 - A failed document does not stop the run. If any document failed or `ctx.error` was called, nothing
@@ -335,12 +360,15 @@ blake3 = "9a1e…"                # fingerprint of the files (§8.2)
 develop = true                  # optional, project config only: the developer edits it in place
 nogit = true                    # optional, with develop: the directory need not be a git clone
 verify = false                  # optional: no check for this package (§8.2)
+
+[aliases]                       # short command names, command line only (§4.5, D79)
+slb = "markdown::reflow --width=0"
 ```
 
 ## 9. MCP [decided] (D31, D37, D67)
 
 `larktools --mcp -aN` serves on stdio; the level is fixed for the session. Each command is a tool
-(name: `ft`, or `pkg__ft` for `pkg::ft`, as MCP tool names allow no `:`; the naming rule of §4.2 keeps
+(name: `ft`, or `pkg__ft` for `pkg::ft`, as MCP tool names allow no `:`; aliases are not tools, D79; the naming rule of §4.2 keeps
 it unambiguous, D72), described by its docstring,
 with input `{documents: [path…] (at least one, D76), options: {name: str|bool}, mode: "apply"|"diff"|"check"}`; `mode` is
 required, so the agent passes what the user asked for. Option values are strings as on the command
@@ -348,11 +376,12 @@ line (a list option is comma-separated); the script converts them (D45). Results
 `diff`, warnings, the error. The command list is rescanned on every `tools/list`.
 
 - Details of the implementation (`src/mcp.rs`, D73):
-  - The result is a structured tool result: `{status, exit_code, changed, messages, diff}`.
+  - The result is a structured tool result: `{status, exit_code, changed, messages, output, diff}`.
     - `status` is `ok`, `changes` (check found changes), `script_error`, `usage_error` or
       `file_error`, from the exit code (§10).
     - `changed` lists the documents written (apply) or that would change (diff, check).
     - `messages` are the lines the command line prints on stderr: warnings, errors, `updated`.
+    - `output` is what the command wrote with `ctx.output`, present when it wrote something (D78).
     - `diff` is present for mode `diff` only.
     - A run that fails (exit 2 or more) is returned as a tool error (`isError`), with the same
       content, so the agent reads the message. A malformed call (no mode, an unknown argument,
@@ -373,7 +402,8 @@ line (a list option is comma-separated); the script converts them (D45). Results
 
 ## 10. Messages and exit codes [decided] (D26, D36, D67)
 
-Everything except the document (filter mode) and the diff (`--diff`) goes to stderr.
+Everything except the document (filter mode), the diff (`--diff`) and the command's output
+(`ctx.output`, D78) goes to stderr.
 
 When a script stops (D77), `fail("…")` and a host function's refusal (a level not granted, a file
 missing) are shown as the command's message with its place in the script, without a traceback:

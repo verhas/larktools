@@ -29,7 +29,7 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Read in this order
 
-1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D77). Do not re-litigate these
+1. [docs/decisions.md](docs/decisions.md): what is settled and why (D1–D79). Do not re-litigate these
    unless the user raises them.
 2. [docs/spec.md](docs/spec.md): the specification, decided except items marked [proposed]; §13 lists anything
    that becomes open. [docs/api.md](docs/api.md): the script API reference, fully decided (D66).

@@ -44,6 +44,8 @@ pub struct Request {
     pub now: Time,
     /// Expand document arguments with glob characters (on Windows, whose shells do not; spec §3.3).
     pub expand_globs: bool,
+    /// Whether the command name may be an alias: on the command line, not over MCP (D79).
+    pub aliases: bool,
 }
 
 /// Standard streams, replaceable in tests.
@@ -65,7 +67,11 @@ fn stop(code: u8, message: impl Into<String>) -> Stop {
 
 /// Runs a request and returns the exit code (spec §10).
 pub fn run(req: &Request, io: &mut Io) -> u8 {
-    run_report(req, io).code
+    let report = run_report(req, io);
+    if !report.output.is_empty() {
+        let _ = io.stdout.write_all(report.output.as_bytes());
+    }
+    report.code
 }
 
 /// What a run did, for callers that report it in another form (the MCP server).
@@ -75,19 +81,22 @@ pub struct Report {
     pub code: u8,
     /// The documents written (apply), or that would change (`--diff`, `--check`), as named.
     pub changed: Vec<String>,
+    /// What the command wrote with `ctx.output` (D78); [`run`] prints it on stdout.
+    pub output: String,
 }
 
-/// [`run`], also returning which documents changed.
+/// [`run`], also returning which documents changed and the command's output, without printing it.
 pub fn run_report(req: &Request, io: &mut Io) -> Report {
-    let mut changed = Vec::new();
-    let code = match run_inner(req, io, &mut changed) {
+    let mut report = Report::default();
+    let code = match run_inner(req, io, &mut report) {
         Ok(code) => code,
         Err(s) => {
             let _ = writeln!(io.stderr, "larktools: {}", s.message);
             s.code
         }
     };
-    Report { code, changed }
+    report.code = code;
+    report
 }
 
 /// A document with where it lives on disk.
@@ -97,12 +106,13 @@ struct Doc {
     file: Option<PathBuf>,
 }
 
-fn run_inner(req: &Request, io: &mut Io, report: &mut Vec<String>) -> Result<u8, Stop> {
+fn run_inner(req: &Request, io: &mut Io, report: &mut Report) -> Result<u8, Stop> {
     let disk = DiskFs::discover(&req.cwd).map_err(|e| stop(exit::FILE, e.to_string()))?;
     let root = disk.root().to_path_buf();
     let env = Environment { root: root.clone(), home: req.home.clone(), larktools_path: req.larktools_path.clone() };
     let scopes = lookup::scopes(&env).map_err(|e| stop(exit::USAGE, e.to_string()))?;
-    let cmd_ref = lookup::find_command(&scopes, &req.command).map_err(|e| stop(exit::USAGE, e.to_string()))?;
+    let resolved = lookup::resolve(&scopes, &req.command, req.aliases).map_err(|e| stop(exit::USAGE, e.to_string()))?;
+    let cmd_ref = resolved.command;
     if req.documents.is_empty() {
         return Err(stop(
             exit::USAGE,
@@ -119,6 +129,15 @@ fn run_inner(req: &Request, io: &mut Io, report: &mut Vec<String>) -> Result<u8,
         if options.insert(k.clone(), v.clone()).is_some() {
             return Err(stop(exit::USAGE, format!("option `--{k}` given twice")));
         }
+    }
+    // An alias's options come first; the user's own option of the same name wins (D79).
+    for o in resolved.alias.iter().flat_map(|a| &a.options) {
+        let body = &o[2..];
+        let (k, v) = match body.split_once('=') {
+            Some((k, v)) => (k, OptValue::Value(v.to_owned())),
+            None => (body, OptValue::Flag),
+        };
+        options.entry(k.to_owned()).or_insert(v);
     }
 
     let disk: Arc<dyn FileSystem> = Arc::new(disk);
@@ -191,6 +210,8 @@ struct RunResult {
     now_read: bool,
     /// Why the script stopped, if it did: nothing is written (D57).
     stopped: Option<String>,
+    /// What `ctx.output` wrote (D78).
+    output: String,
 }
 
 /// Calls `time_generated(ctx, doc)` for every document (D62).
@@ -307,6 +328,7 @@ fn execute(base: &Base, inputs: &[DocInput], now: Time, phase: Phase) -> RunResu
         run_error: m.run_error,
         now_read: m.now_read,
         stopped,
+        output: m.output.clone(),
     }
 }
 
@@ -327,6 +349,7 @@ fn replay(base: &Base, inputs: &[DocInput], now: Time) -> RunResult {
     if first.stopped.is_some() || !first.now_read || times.len() == 1 {
         return first;
     }
+    // Several runs: their outputs differ only by the time; --check shows none (D78).
     let mut combined = RunResult { outcomes: vec![Outcome::Open; inputs.len()], ..RunResult::default() };
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut runs = vec![first];
@@ -432,7 +455,7 @@ fn changes(docs: &[Doc], result: &RunResult) -> Vec<(usize, Vec<u8>)> {
         .collect()
 }
 
-fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult, report: &mut Vec<String>) -> Result<u8, Stop> {
+fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult, report: &mut Report) -> Result<u8, Stop> {
     let failed: Vec<&str> = result
         .outcomes
         .iter()
@@ -456,12 +479,16 @@ fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult, report: 
         }
         parts.join("; ")
     };
+    // `--check` judges documents only; its runs may be replays at other times (D78).
+    if req.mode != Mode::Check {
+        report.output = result.output.clone();
+    }
 
     match req.mode {
         Mode::Check => {
             for (i, _) in &changed {
                 let _ = writeln!(io.stderr, "{}: would change", docs[*i].input.display);
-                report.push(docs[*i].input.display.clone());
+                report.changed.push(docs[*i].input.display.clone());
             }
             if failing {
                 let _ = writeln!(io.stderr, "larktools: {}", failure_note());
@@ -472,7 +499,7 @@ fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult, report: 
         Mode::Diff => {
             for (i, new) in &changed {
                 let d = &docs[*i].input;
-                report.push(d.display.clone());
+                report.changed.push(d.display.clone());
                 let old = String::from_utf8_lossy(&d.bytes);
                 let new = String::from_utf8_lossy(new);
                 let name = d.root_path.as_ref().map_or_else(|| "-".to_owned(), |p| p.as_str().to_owned());
@@ -486,6 +513,19 @@ fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult, report: 
             Ok(exit::OK)
         }
         Mode::Apply => {
+            if filter && !report.output.is_empty() {
+                // stdout carries the output instead of the unchanged document (D78).
+                if !changed.is_empty() {
+                    report.output.clear();
+                    let _ = writeln!(
+                        io.stderr,
+                        "larktools: `{}` changed the document and wrote output; with `-` only one can go to stdout",
+                        req.command
+                    );
+                    return Ok(exit::SCRIPT);
+                }
+                return Ok(if failing { exit::SCRIPT } else { exit::OK });
+            }
             if filter {
                 let out: &[u8] = match changed.first() {
                     Some((_, b)) if !failing || req.partial => b,
@@ -501,7 +541,7 @@ fn finish(req: &Request, io: &mut Io, docs: &[Doc], result: &RunResult, report: 
             }
             if write_any {
                 write_documents(req, io, docs, &changed)?;
-                report.extend(changed.iter().map(|(i, _)| docs[*i].input.display.clone()));
+                report.changed.extend(changed.iter().map(|(i, _)| docs[*i].input.display.clone()));
             }
             Ok(if failing { exit::SCRIPT } else { exit::OK })
         }
@@ -592,6 +632,7 @@ mod tests {
             bak: Some(false),
             now: Time::now(),
             expand_globs,
+            aliases: true,
         };
         let run = |req: &Request| {
             let (mut stdout, mut stderr) = (Vec::new(), Vec::new());

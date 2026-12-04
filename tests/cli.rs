@@ -268,6 +268,34 @@ fn filter_mode_reads_stdin() {
     assert_eq!(out.stdout, "ABC\n");
 }
 
+#[test]
+fn output_goes_to_stdout() {
+    let p = Project::new(&[("a.md", "# A\n"), ("b.md", "# B\n")]);
+    let titles = "def main(ctx, docs):\n    for d in docs:\n        ctx.output(d.path + ': ' + d.lines[0])\n        d.checked()\n";
+    p.command("titles", titles);
+    let out = p.run(&["titles", "a.md", "b.md"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.stdout, "a.md: # A\nb.md: # B\n");
+    // With `-`, the output replaces the unchanged document on stdout.
+    let out = p.run_in(&p.dir, &["titles", "-"], "# S\n");
+    assert_eq!((out.code, out.stdout.as_str()), (0, "-: # S\n"), "{}", out.stderr);
+    // --check judges documents only.
+    let out = p.run(&["--check", "titles", "a.md"]);
+    assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{}", out.stderr);
+    // A failed document does not hide the output; a stopped script has none.
+    p.command("half", "def main(ctx, docs):\n    ctx.output('found')\n    docs[0].failed('no')\n");
+    let out = p.run(&["half", "a.md"]);
+    assert_eq!((out.code, out.stdout.as_str()), (2, "found\n"), "{}", out.stderr);
+    p.command("stops", "def main(ctx, docs):\n    ctx.output('found')\n    fail('no')\n");
+    let out = p.run(&["stops", "a.md"]);
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{}", out.stderr);
+    // Changing the document and writing output cannot share stdout.
+    p.command("both", "def main(ctx, docs):\n    ctx.output('x')\n    docs[0].propose('y')\n");
+    let out = p.run_in(&p.dir, &["both", "-"], "z");
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""));
+    assert!(out.stderr.contains("only one can go to stdout"), "{}", out.stderr);
+}
+
 const PRICES: &str = r#"
 load("markdown.star", "time_generated", "set_front_matter")
 
@@ -387,7 +415,7 @@ def main(ctx, docs):
         "{\"a\":[1,true]}", "1",
         "1.2", "[1, 2]",
         "2",
-        "1", "m", "1",
+        "1", "m", "2",
     ];
     assert_eq!(p.read("a.md"), expected.join("\n") + "\n");
 }
@@ -812,6 +840,63 @@ impl Drop for Mcp {
 }
 
 #[test]
+fn aliases_on_the_command_line_only() {
+    let p = Project::new(&[("a.md", "hello\n")]);
+    p.command(
+        "shout",
+        "\"\"\"Uppercase.\"\"\"\ndef main(ctx, docs):\n    s = ctx.option('suffix', '')\n    for d in docs:\n        d.propose(d.text.upper().strip() + s + '\\n')\n",
+    );
+    p.write(".larktools/config.toml", "[aliases]\nsh = \"shout\"\nsx = \"shout --suffix=!\"\nshout = \"hi\"\nbad = \"greet::nope\"\n");
+    // A package's aliases name its own commands.
+    let repo = Repo::new(&p, "greet");
+    std::fs::write(repo.dir.join("config.toml"), "[aliases]\nhi = \"hello\"\n").unwrap();
+    repo.commit_hello("hi");
+    assert_eq!(p.run(&["-i", &repo.url()]).code, 0);
+
+    let out = p.run(&["--diff", "sh", "a.md"]);
+    assert!(out.code == 0 && out.stdout.contains("+HELLO\n"), "{}{}", out.stdout, out.stderr);
+    // The alias's options come first; the user's own option wins.
+    let out = p.run(&["--diff", "sx", "a.md"]);
+    assert!(out.stdout.contains("+HELLO!\n"), "{}", out.stdout);
+    let out = p.run(&["--diff", "sx", "--suffix=?", "a.md"]);
+    assert!(out.stdout.contains("+HELLO?\n"), "{}{}", out.stdout, out.stderr);
+    let out = p.run(&["--diff", "hi", "a.md"]);
+    assert!(out.code == 0 && out.stdout.contains("+hi\n"), "{}{}", out.stdout, out.stderr);
+    let out = p.run(&["--diff", "greet::hi", "a.md"]);
+    assert!(out.stdout.contains("+hi\n"), "{}", out.stderr);
+    // A command always wins over an alias of the same name.
+    let out = p.run(&["--diff", "shout", "a.md"]);
+    assert!(out.stdout.contains("+HELLO\n"), "{}", out.stdout);
+    let out = p.run(&["--diff", "bad", "a.md"]);
+    assert_eq!(out.code, 3);
+    assert!(out.stderr.contains("alias `bad`") && out.stderr.contains("names `greet::nope`"), "{}", out.stderr);
+
+    let out = p.run(&["-l"]);
+    assert!(out.stdout.contains("sx                       project  alias of shout --suffix=!"), "{}", out.stdout);
+    assert!(out.stdout.contains("greet::hi                project  alias of greet::hello"), "{}", out.stdout);
+    assert!(!out.stdout.contains("alias of hi"), "a command hides the alias: {}", out.stdout);
+    let out = p.run(&["-h", "hi"]);
+    assert!(out.stdout.starts_with("`hi` is an alias of `greet::hello`") && out.stdout.contains("Greet."), "{}", out.stdout);
+    let out = p.run(&["--which", "sh"]);
+    assert!(out.stdout.trim_end().ends_with("shout.star"), "{}", out.stdout);
+
+    // An alias that several packages define is ambiguous.
+    let other = Repo::new(&p, "other");
+    std::fs::write(other.dir.join("config.toml"), "[aliases]\nhi = \"hello\"\n").unwrap();
+    other.commit_hello("ho");
+    assert_eq!(p.run(&["-i", &other.url()]).code, 0);
+    let out = p.run(&["--diff", "hi", "a.md"]);
+    assert!(out.code == 3 && out.stderr.contains("greet::hi, other::hi"), "{}", out.stderr);
+
+    // MCP has no aliases: not listed, not callable.
+    let mut m = Mcp::start(&p, &["-a1"]);
+    let names: Vec<String> = m.tools().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+    assert!(!names.iter().any(|n| n == "sh" || n.ends_with("hi")), "{names:?}");
+    let (err, r) = m.call("sh", serde_json::json!({"documents": ["a.md"], "mode": "diff"}));
+    assert!(err && r["status"] == "usage_error", "{r}");
+}
+
+#[test]
 fn mcp_serves_commands_as_tools() {
     let p = Project::new(&[("a.md", "hello\n"), ("b.md", "LOUD\n")]);
     p.command(
@@ -867,6 +952,9 @@ fn mcp_serves_commands_as_tools() {
     assert!(err && r["messages"][0].as_str().unwrap().contains("unknown argument `level`"), "{r}");
     let (err, r) = m.call("peek", serde_json::json!({"documents": ["a.md"], "mode": "apply"}));
     assert!(err && r["status"] == "script_error", "{r}");
+    p.command("first", "def main(ctx, docs):\n    ctx.output(docs[0].lines[0])\n    docs[0].checked()\n");
+    let (err, r) = m.call("first", serde_json::json!({"documents": ["b.md"], "mode": "apply"}));
+    assert!(!err && r["output"] == "hi\n", "{r}");
     let (err, r) = m.call("peek", serde_json::json!({"documents": [], "mode": "apply"}));
     assert!(err && r["status"] == "usage_error" && r["messages"][0].as_str().unwrap().contains("no documents given"), "{r}");
 }

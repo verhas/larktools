@@ -661,3 +661,58 @@ forgotten argument).
 *Reasoning* (owner, 2026-12-04): a traceback answers the script author's question, not the user's;
 `fail()` is how a script talks to its user. A new user's first command fails because nothing is
 installed, and the message should say how to start.
+
+## D78. `ctx.output`: a command's output on stdout (2026-12-04)
+
+Query commands (list the headings, print a section, read front matter) answer with text, and until
+now a script could only change documents and print messages on stderr (D36). Decided (owner,
+2026-12-04):
+
+- `ctx.output(text)` writes `text` and a newline to the command's output. The command line prints the
+  output on stdout after the run, also after a `--diff`; the MCP result carries it as `output`.
+- The output is shown when the script runs to its end, also if documents failed (exit 2); a script
+  that stops (`fail()`, D57) shows none. `--check` shows none: it judges documents, and its runs may
+  be replays at other times (D63).
+- Filter mode (`-`, D23): stdout carries the output instead of the unchanged document, so
+  `cat a.md | larktools list-headings -` works. A command that both changes the document and writes
+  output fails (exit 2), as only one can go to stdout.
+- Not in `time_generated`.
+- The script API version becomes 2 (`ctx.api`, D52); a command that uses `ctx.output` calls
+  `ctx.require(api=2)` so an older larktools says so instead of "no attribute".
+
+*Reasoning*: the larktools-markdown port of mdship's `list-headings`, `get-section`, `get-lines`,
+`get-paragraphs` and `frontmatter-get` needs it; through MCP these are how an agent reads a small part
+of a document instead of the whole. One channel for the whole run, not one per document, as the
+command decides the format (JSON for `list-headings`, text for `get-section`).
+
+
+## D79. Aliases: short command names on the command line (2026-12-04)
+
+Decided (owner, 2026-12-04):
+
+- A package may give its commands short names, in the `[aliases]` table of a `config.toml` at the
+  package's root: `fg = "frontmatter-get"`. larktools reads the table when it looks up a name; it
+  runs no script for it.
+- Aliases are for the command line only. MCP neither lists nor accepts them: an agent gets one tool
+  per command, under its full name.
+- larktools does not add aliases to a command's help. A docstring may mention them; that is up to
+  the script.
+
+Details (approved by the owner, 2026-12-04):
+
+- A scope's own `config.toml` (project, search path, user) takes an `[aliases]` table too, for the
+  user's own short names. Its targets are command names as typed (`reflow`, `markdown::reflow`). A
+  package's targets are the package's own commands, unqualified.
+- An alias may carry options, as git aliases do: `slb = "reflow --width=0"`. They come before the
+  user's options, and the user's option of the same name wins. An alias holds no documents.
+- A command always wins over an alias of the same name, in any scope. Otherwise aliases are looked up
+  as commands are (§4.2): scopes in order; in a scope, its own aliases first, then its packages'. An
+  alias that several packages of one scope define is ambiguous, and `pkg::fg` names one of them. An
+  alias names a command, never another alias.
+- `-l` lists the usable aliases after the commands (`markdown::fg  project  alias of
+  markdown::frontmatter-get`); `-h fg` names the command and shows its help; `--which fg` shows its
+  file.
+
+*Reasoning*: mdship users type `fg`, `gs`, `lh`. A small `.star` file per short name would clutter
+`commands/`, double the MCP tool list, and need a script run to find. A table in the configuration
+the package already ships is read without running anything; agents do not need short names.

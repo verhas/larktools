@@ -496,7 +496,7 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
                 };
                 match given {
                     Some(g) => convert(name, kind, g, heap).map_err(err),
-                    None => Err(err(format!("`{}`: `--{name}` is required", state.command))),
+                    None => Err(err(format!("`--{name}` is required"))),
                 }
             }
         }
@@ -519,6 +519,18 @@ fn ctx_methods(builder: &mut MethodsBuilder) {
             })
             .collect();
         Ok(heap.alloc(AllocDict(items)))
+    }
+
+    /// Writes `text` and a newline to the command's output: stdout on the command line, `output` in the
+    /// MCP result (D78).
+    fn output(this: &Ctx, #[starlark(require = pos)] text: &str) -> starlark::Result<NoneType> {
+        if this.state.phase == Phase::TimeGenerated {
+            return Err(err("ctx.output cannot be used in time_generated"));
+        }
+        let mut m = this.state.lock();
+        m.output.push_str(text);
+        m.output.push('\n');
+        Ok(NoneType)
     }
 
     /// The granted access level, 1–3.

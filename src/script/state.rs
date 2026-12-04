@@ -10,7 +10,7 @@ use crate::fs::{ProjectPath, Sandbox};
 use crate::time::Time;
 
 /// The script API version (`ctx.api`, D52).
-pub const API_VERSION: i32 = 1;
+pub const API_VERSION: i32 = 2;
 
 /// A script option as given on the command line (D18).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +169,8 @@ pub struct Mutable {
     pub now_read: bool,
     /// `ctx.error`, or an error about a file that is not a document, was reported (D57).
     pub run_error: bool,
+    /// What `ctx.output` wrote (D78).
+    pub output: String,
 }
 
 impl std::fmt::Debug for RunState {

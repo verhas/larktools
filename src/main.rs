@@ -209,13 +209,25 @@ fn inspect(cli: &Cli) -> Option<ExitCode> {
                 .unwrap_or_default();
             println!("{name:<24} {label:<8} {summary}");
         }
+        let (aliases, errors) = lookup::list_aliases(&scopes);
+        for e in errors {
+            eprintln!("larktools: {e}");
+        }
+        for a in aliases {
+            println!("{:<24} {:<8} alias of {}", a.name, a.scope.label, a.target());
+        }
         return Some(ExitCode::from(exit::OK));
     }
     let name = cli.which.clone().or_else(|| cli.help.clone().flatten()).unwrap_or_default();
-    let found = match lookup::find_command(&scopes, &name) {
-        Ok(c) => c,
+    let (found, alias) = match lookup::resolve(&scopes, &name, true) {
+        Ok(r) => (r.command, r.alias),
         Err(e) => return Some(usage(e)),
     };
+    if let Some(a) = &alias
+        && cli.which.is_none()
+    {
+        println!("`{name}` is an alias of `{}` ({})\n", a.target(), a.file.display());
+    }
     if cli.which.is_some() {
         println!("{}", found.file.display());
     } else {
@@ -378,6 +390,7 @@ fn main() -> ExitCode {
         bak,
         now,
         expand_globs: cfg!(windows),
+        aliases: true,
     };
     let (mut stdin, mut stdout, mut stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
     let mut io = Io { stdin: &mut stdin, stdout: &mut stdout, stderr: &mut stderr };
