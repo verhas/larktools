@@ -1,6 +1,6 @@
 [package]
 name = "larktools"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "Run sandboxed, user-managed Starlark scripts that edit text documents"
 license = "MIT OR Apache-2.0"
