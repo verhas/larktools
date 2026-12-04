@@ -127,7 +127,7 @@ status() {
     v=$(fetch_json "https://pypi.org/pypi/larktools/json" '["info"]["version"]')
     printf '  %-34s %s\n' "PyPI larktools" "$v"
     for p in "${npm_packages[@]}"; do
-        v=$(npm view "$p" version 2> /dev/null || echo "?")
+        v=$(npm view --prefer-online "$p" version 2> /dev/null || echo "?")
         printf '  %-34s %s\n' "npm $p" "$v"
     done
     v=$(gh release view "v$want" -R "$repo" --json tagName,assets --jq '"\(.tagName), \(.assets | length) files"' 2> /dev/null || echo "none")
