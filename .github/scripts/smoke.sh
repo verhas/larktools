@@ -5,7 +5,7 @@
 #
 # COMMAND [ARGS...] is how to start larktools: a binary from an archive, the one a wheel installed,
 # or `node …/bin/larktools.js` from the npm package. Used by the `smoke` job of release.yml on
-# Linux, macOS and Windows (Git Bash), and by `./build.sh smoke` locally.
+# Linux, macOS (Apple Silicon, Intel) and Windows (Git Bash), and by `./build.sh smoke` locally.
 #
 # Checks: the version; for `number` and `align-tables`, `--diff` and `--check` write nothing, apply
 # gives examples/expected/, a rerun changes nothing; a usage error exits 3; on Windows a quoted glob

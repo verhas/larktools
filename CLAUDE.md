@@ -22,7 +22,7 @@ the examples reproduce `examples/expected/`. The release setup is copied from ma
 [RELEASING.md](RELEASING.md), [INSTALL.md](INSTALL.md)); the one-time setup is done (secrets in the
 GitHub environments, PyPI and npm trusted publishing; the npm package is `@verhas/larktools`, D75).
 `./build.sh` drives building, local install, dry runs and releases; the workflow's `smoke` job installs
-and runs every artifact (archives, wheels, npm) on Linux, macOS and Windows before publishing
+and runs every artifact (archives, wheels, npm) on Linux, macOS (Apple Silicon and Intel) and Windows before publishing
 (`.github/scripts/smoke.sh`). Release notes: `docs/release-notes/<version>.md`. The repository is
 public (github.com/verhas/larktools). The acceptance scripts in `examples/` were written against the spec and
 verified under marklark's Starlark interpreter (same pinned `starlark-rust`), with a stand-in `ctx`.

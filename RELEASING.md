@@ -75,10 +75,10 @@ and Apple Silicon, Windows x86_64.
    the registries take a few minutes).
 
 The workflow refuses a tag that does not match the `Cargo.toml` version. Its `smoke` job installs the
-archive, the wheel and the npm packages on Linux x86_64 and aarch64, macOS Apple Silicon and Windows,
+archive, the wheel and the npm packages on Linux x86_64 and aarch64, macOS Apple Silicon and Intel, and Windows,
 and runs them on the examples (`.github/scripts/smoke.sh`, also `./build.sh smoke` locally); nothing is
-published unless all pass. The Intel macOS binary is built and signed but not smoke-tested (no Intel
-runner).
+published unless all pass. Intel macOS runs on `macos-15-intel`, GitHub's last Intel image (until
+about fall 2027); after that, smoke-test the x86_64 binary under Rosetta 2 on `macos-latest`.
 
 A version, once on crates.io or PyPI, can never be reused — not even after a yank or a deletion. If a
 release goes wrong, fix it and release the next patch version.

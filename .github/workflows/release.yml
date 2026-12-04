@@ -4,7 +4,7 @@
 #   - builds the binary for every platform (GitHub Release archives) and the PyPI wheels;
 #   - signs and notarizes the macOS binaries (Developer ID), in the archives and the wheels;
 #   - smoke-tests what it built: installs the archive, the wheel and the npm packages on Linux
-#     (x64, arm64), macOS (arm64) and Windows (x64) and runs them on the examples
+#     (x64, arm64), macOS (arm64, x64) and Windows (x64) and runs them on the examples
 #     (.github/scripts/smoke.sh); nothing is published unless every one passes;
 #   - publishes to PyPI (trusted publishing), crates.io, npm and a GitHub Release.
 #
@@ -205,6 +205,9 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
           - { os: macos-latest, target: aarch64-apple-darwin }
+          # GitHub's last Intel image, until about fall 2027; then run the x86_64 binary under
+          # Rosetta 2 on macos-latest instead (arch -x86_64).
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     defaults:
