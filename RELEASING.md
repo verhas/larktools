@@ -65,18 +65,20 @@ and Apple Silicon, Windows x86_64.
 
 ## Each release
 
-1. Set `version` in `Cargo.toml` (`0.0.0` is taken by the name placeholder; start at `0.1.0`), run
-   `cargo build` so `Cargo.lock` follows, commit.
-2. Optional dry run: GitHub → Actions → release → *Run workflow*. It runs the tests and builds every
-   binary, wheel and the sdist — and publishes nothing.
-3. Tag and push:
+1. Write `docs/release-notes/X.Y.Z.md`; it becomes the text of the GitHub Release (a tag without it
+   fails in the first job). Commit and push it.
+2. Optional dry run: `./build.sh dry-run` (or Actions → release → *Run workflow*). It builds, signs,
+   smoke-tests on every OS and publishes nothing.
+3. `./build.sh release X.Y.Z`: sets the version in `Cargo.toml` and `Cargo.lock`, runs the tests,
+   clippy and the smoke test locally, commits "Release X.Y.Z", pushes, tags `vX.Y.Z`, pushes the tag,
+   waits for the workflow and shows what each registry has (`./build.sh status X.Y.Z` again later:
+   the registries take a few minutes).
 
-   ```sh
-   git tag v0.1.0
-   git push origin v0.1.0
-   ```
-
-   The workflow refuses a tag that does not match the `Cargo.toml` version.
+The workflow refuses a tag that does not match the `Cargo.toml` version. Its `smoke` job installs the
+archive, the wheel and the npm packages on Linux x86_64 and aarch64, macOS Apple Silicon and Windows,
+and runs them on the examples (`.github/scripts/smoke.sh`, also `./build.sh smoke` locally); nothing is
+published unless all pass. The Intel macOS binary is built and signed but not smoke-tested (no Intel
+runner).
 
 A version, once on crates.io or PyPI, can never be reused — not even after a yank or a deletion. If a
 release goes wrong, fix it and release the next patch version.

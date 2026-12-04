@@ -569,7 +569,7 @@ mod tests {
         assert_eq!(report.code, exit::USAGE);
         assert!(stderr.contains("a.md: named twice"), "{stderr}");
         let (report, stderr) = run(&request(&["*.rs"], true));
-        assert_eq!(report.code, exit::FILE);
+        assert_eq!(report.code, exit::USAGE);
         assert!(stderr.contains("*.rs: no matches"), "{stderr}");
         let _ = std::fs::remove_dir_all(&dir);
     }

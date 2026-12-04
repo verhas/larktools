@@ -10,7 +10,7 @@ marked regions of a Markdown document in step with their sources and refuses who
 of them. The host knows no document format; Markdown helpers are a Starlark library. See
 [README.md](README.md).
 
-**Status (2026-12-03): design decided; commands, packages, the MCP server and Windows globs work.** Implemented: lookup of scopes,
+**Status (2026-12-04): released (0.1.0 on 2026-12-04); everything in the spec is implemented.** Implemented: lookup of scopes,
 commands and libraries (`src/lookup.rs`), the script API of docs/api.md at levels 1–3 (`src/script/`,
 `src/time.rs`), apply / `--diff` / `--check` with the `--check` replay at stored times, `--partial`,
 safe writes and `.bak`, filter mode, `-l`, `--which`, `-h COMMAND` (`src/run.rs`, `src/main.rs`),
@@ -19,9 +19,12 @@ packages `-i` / `-u` / `--uninstall` (`src/packages.rs`), the MCP server `--mcp`
 (`src/fs.rs`) and data formats (`src/data.rs`) are copied from marklark. `tests/cli.rs` runs the binary;
 the examples reproduce `examples/expected/`. The release setup is copied from marklark
 (`.github/workflows/release.yml`, `.github/scripts/macos-sign.sh`, `npm/`, `pyproject.toml`,
-[RELEASING.md](RELEASING.md), [INSTALL.md](INSTALL.md)); its one-time setup (tokens, trusted
-publishers, a new signing certificate) is not done. The repository is public (github.com/verhas/larktools); the crate name is reserved on crates.io
-(`0.0.0`, D33). The acceptance scripts in `examples/` were written against the spec and
+[RELEASING.md](RELEASING.md), [INSTALL.md](INSTALL.md)); the one-time setup is done (secrets in the
+GitHub environments, PyPI and npm trusted publishing; the npm package is `@verhas/larktools`, D75).
+`./build.sh` drives building, local install, dry runs and releases; the workflow's `smoke` job installs
+and runs every artifact (archives, wheels, npm) on Linux, macOS and Windows before publishing
+(`.github/scripts/smoke.sh`). Release notes: `docs/release-notes/<version>.md`. The repository is
+public (github.com/verhas/larktools). The acceptance scripts in `examples/` were written against the spec and
 verified under marklark's Starlark interpreter (same pinned `starlark-rust`), with a stand-in `ctx`.
 
 ## Read in this order
@@ -36,8 +39,8 @@ verified under marklark's Starlark interpreter (same pinned `starlark-rust`), wi
 
 ## Next steps
 
-1. Nothing is open in the spec. Next: the release one-time setup (tokens, trusted publishers, signing
-   certificate; RELEASING.md) and a first release; a test run on Windows.
+1. Nothing is open in the spec. Release with `./build.sh release X.Y.Z` after writing
+   `docs/release-notes/X.Y.Z.md` (RELEASING.md).
 
 ## Conventions for this repository
 

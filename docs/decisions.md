@@ -618,7 +618,7 @@ The details proposed in spec §3.3 are accepted: an argument with `*`, `?` or `[
 character literal; leading dots, gitignored and secret files as in D40; matches sorted and spelled as
 the shell would (literal directory part as typed, the user's separator); the directory part must lie
 in the project; `..` after a glob character and a trailing separator are usage errors; no match is
-exit 4; a file matched and also named is "named twice". Over MCP, documents are paths on every OS and
+exit 3 (corrected 2026-12-04: written here as exit 4, which contradicted the exit-code table of spec §10); a file matched and also named is "named twice". Over MCP, documents are paths on every OS and
 are not expanded (spec §9).
 
 *Reasoning*: the expansion stands in for a Unix shell on Windows, so it follows POSIX `sh` (braces

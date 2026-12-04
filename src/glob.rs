@@ -37,7 +37,7 @@ pub fn expand(pattern: &str, cwd: &Path, root: &Path, sandbox: &Sandbox, backsla
     // The literal directory before the first glob component, exactly as written (with its separator).
     let prefix_len: usize = parts[..first].iter().map(|p| p.len() + 1).sum();
     let prefix = &pattern[..prefix_len];
-    let no_match = || (exit::FILE, format!("{pattern}: no matches (gitignored and secret files are skipped)"));
+    let no_match = || (exit::USAGE, format!("{pattern}: no matches (gitignored and secret files are skipped)"));
     let dir = if backslash { prefix.replace('\\', "/") } else { prefix.to_owned() };
     let base = cwd.join(if dir.is_empty() { "." } else { &dir }).canonicalize().map_err(|_| no_match())?;
     let rel = base
@@ -142,11 +142,11 @@ mod tests {
         let abs = format!("{}{}*.md", root.display(), std::path::MAIN_SEPARATOR);
         assert_eq!(run(&root, "docs", &abs, cfg!(windows)).unwrap(), [format!("{}{}a.md", root.display(), std::path::MAIN_SEPARATOR)]);
         let (code, msg) = run(&root, "", "*.pem", false).unwrap_err();
-        assert_eq!(code, exit::FILE);
+        assert_eq!(code, exit::USAGE);
         assert!(msg.contains("no matches"), "{msg}");
         assert_eq!(run(&root, "", "*/", false).unwrap_err().0, exit::USAGE);
         assert_eq!(run(&root, "", "*/../a.md", false).unwrap_err().0, exit::USAGE);
         assert_eq!(run(&root, "", "../*", false).unwrap_err().0, exit::USAGE);
-        assert_eq!(run(&root, "", "nodir/*.md", false).unwrap_err().0, exit::FILE);
+        assert_eq!(run(&root, "", "nodir/*.md", false).unwrap_err().0, exit::USAGE);
     }
 }

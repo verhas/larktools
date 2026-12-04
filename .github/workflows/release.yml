@@ -3,6 +3,9 @@
 #   - checks the tag against Cargo.toml, runs the tests and clippy;
 #   - builds the binary for every platform (GitHub Release archives) and the PyPI wheels;
 #   - signs and notarizes the macOS binaries (Developer ID), in the archives and the wheels;
+#   - smoke-tests what it built: installs the archive, the wheel and the npm packages on Linux
+#     (x64, arm64), macOS (arm64) and Windows (x64) and runs them on the examples
+#     (.github/scripts/smoke.sh); nothing is published unless every one passes;
 #   - publishes to PyPI (trusted publishing), crates.io, npm and a GitHub Release.
 #
 # A manual run (Actions → release → Run workflow) builds everything and publishes nothing.
@@ -37,6 +40,10 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v$version" ]; then
             echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version $version"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ ! -f "docs/release-notes/$version.md" ]; then
+            echo "::error::no release notes: docs/release-notes/$version.md"
             exit 1
           fi
       - run: cargo test --locked
@@ -188,8 +195,79 @@ jobs:
           path: wheels/*x86_64.whl
           overwrite: true
 
+  # Installs and runs what was built, as users get it, on every OS before anything is published.
+  smoke:
+    needs: [check, binaries, wheels, macos-sign]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      # The examples as committed (LF), also on Windows.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: binary-*
+          path: archives
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheel-*
+          path: wheels
+          merge-multiple: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Archive (GitHub Release)
+        run: |
+          name="larktools-$VERSION-${{ matrix.target }}"
+          mkdir unpacked
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            (cd archives && sha256sum -c "$name.zip.sha256")
+            7z x "archives/$name.zip" -ounpacked > /dev/null
+            exe="unpacked/$name/larktools.exe"
+          else
+            (cd archives && shasum -a 256 -c "$name.tar.gz.sha256")
+            tar xzf "archives/$name.tar.gz" -C unpacked
+            exe="unpacked/$name/larktools"
+          fi
+          .github/scripts/smoke.sh "$VERSION" "$PWD/$exe"
+      - name: Wheel (PyPI)
+        run: |
+          python -m venv venv
+          if [ "${{ runner.os }}" = "Windows" ]; then bin=venv/Scripts; else bin=venv/bin; fi
+          "$bin/python" -m pip install --quiet --no-index --find-links wheels "larktools==$VERSION"
+          .github/scripts/smoke.sh "$VERSION" "$PWD/$bin/larktools"
+      - name: npm packages
+        run: |
+          node npm/build.mjs "$VERSION" archives npm-out
+          platform=$(node -p 'process.platform + "-" + process.arch')
+          mkdir tarballs project
+          (cd "npm-out/$platform" && npm pack --silent --pack-destination ../../tarballs)
+          (cd npm-out/larktools && npm pack --silent --pack-destination ../../tarballs)
+          cd project
+          npm init -y > /dev/null
+          # The platform package first, from the tarball (it is not on npm before the release).
+          npm install --silent ../tarballs/verhas-larktools-"$platform"-"$VERSION".tgz ../tarballs/verhas-larktools-"$VERSION".tgz
+          cd ..
+          .github/scripts/smoke.sh "$VERSION" node "$PWD/project/node_modules/@verhas/larktools/bin/larktools.js"
+
   npm:
-    needs: [check, binaries, macos-sign]
+    needs: [check, binaries, macos-sign, smoke]
     runs-on: ubuntu-latest
     environment: npm
     permissions:
@@ -235,7 +313,7 @@ jobs:
 
   pypi:
     if: github.ref_type == 'tag'
-    needs: [check, binaries, wheels, sdist, macos-sign]
+    needs: [check, binaries, wheels, sdist, macos-sign, smoke]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -255,7 +333,7 @@ jobs:
 
   crates:
     if: github.ref_type == 'tag'
-    needs: [check, binaries, wheels, sdist]
+    needs: [check, binaries, wheels, sdist, smoke]
     runs-on: ubuntu-latest
     environment: crates-io
     steps:
@@ -267,11 +345,12 @@ jobs:
 
   github-release:
     if: github.ref_type == 'tag'
-    needs: [check, binaries, wheels, sdist, macos-sign]
+    needs: [check, binaries, wheels, sdist, macos-sign, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: binary-*
@@ -280,4 +359,4 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: docs/release-notes/${{ needs.check.outputs.version }}.md

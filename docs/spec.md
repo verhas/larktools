@@ -77,7 +77,7 @@ Options need no declaration.
     `docs\a.md`).
   - The literal directory part may be absolute or contain `..`, but must lie in the project. `..`
     after a glob character, and a pattern ending in a separator (matching directories), are usage
-    errors. No match is exit 4, "no matches (gitignored and secret files are skipped)".
+    errors. No match is a usage error too (exit 3, as §10 says), "no matches (gitignored and secret files are skipped)".
   - A file matched by a glob and also named on its own is "named twice", as on Unix.
 
 ### 3.4 Filter mode [decided] (D23)

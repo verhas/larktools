@@ -1,6 +1,7 @@
 # Installing larktools
 
-*Planned: nothing is released yet.*
+Released on crates.io, PyPI, npm and GitHub Releases; what changed in each version is in
+[docs/release-notes/](docs/release-notes/).
 
 larktools is a single binary with no runtime dependencies. Pick whichever package manager you already
 have; they all install the same program.
