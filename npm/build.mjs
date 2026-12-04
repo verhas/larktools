@@ -4,7 +4,8 @@
 //
 // <archives-dir> holds larktools-<version>-<target>.{tar.gz,zip} as the `binaries` job makes them.
 // Writes <out-dir>/<platform>/ (one package per platform: @verhas/larktools-<platform>) and
-// <out-dir>/larktools/ (the main package, depending on all of them). --partial skips missing
+// <out-dir>/larktools/ (the main package @verhas/larktools, depending on all of them; the name
+// `larktools` is refused by npm as too similar to `lark-tools`, D75). --partial skips missing
 // platforms (for local testing); a release needs all of them.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -50,7 +51,7 @@ for (const p of platforms) {
   fs.rmSync(tmp, { recursive: true, force: true });
   for (const l of licenses) fs.copyFileSync(path.join(root, l), path.join(dir, l));
   fs.writeFileSync(path.join(dir, "README.md"),
-    `# @verhas/larktools-${p.pkg}\n\nThe larktools binary for ${p.os} ${p.cpu}. Install \`larktools\` instead; it picks this package for you.\n`);
+    `# @verhas/larktools-${p.pkg}\n\nThe larktools binary for ${p.os} ${p.cpu}. Install \`@verhas/larktools\` instead; it picks this package for you.\n`);
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({
     name: `@verhas/larktools-${p.pkg}`, ...common, os: [p.os], cpu: [p.cpu],
     files: ["bin", ...licenses], preferUnplugged: true,
@@ -63,10 +64,10 @@ fs.cpSync(path.join(here, "larktools"), main, { recursive: true });
 for (const l of licenses) fs.copyFileSync(path.join(root, l), path.join(main, l));
 fs.copyFileSync(path.join(root, "README.md"), path.join(main, "README.md"));
 fs.writeFileSync(path.join(main, "package.json"), JSON.stringify({
-  name: "larktools", ...common,
+  name: "@verhas/larktools", ...common,
   bin: { larktools: "bin/larktools.js" },
   files: ["bin", ...licenses],
   engines: { node: ">=16" },
   optionalDependencies: Object.fromEntries(built.map((p) => [`@verhas/larktools-${p}`, version])),
 }, null, 2) + "\n");
-console.log(`built larktools ${version}: ${built.join(", ")}`);
+console.log(`built @verhas/larktools ${version}: ${built.join(", ")}`);

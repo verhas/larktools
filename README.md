@@ -39,6 +39,6 @@ exactly that.
 
 **Status:** design complete ([docs/spec.md](docs/spec.md), [docs/decisions.md](docs/decisions.md));
 running commands, packages (`-i`, `-u`), the MCP server (`--mcp`) and glob arguments on Windows work. Planned distribution: `cargo install larktools`, `pip install larktools`,
-`npm install -g larktools`, and binaries on GitHub Releases.
+`npm install -g @verhas/larktools`, and binaries on GitHub Releases.
 
 License: MIT OR Apache-2.0.

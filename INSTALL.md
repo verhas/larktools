@@ -10,7 +10,7 @@ have; they all install the same program.
 | Python (uv) | `uv tool install larktools` | `uv tool upgrade larktools` | `uv tool uninstall larktools` |
 | Python (pipx) | `pipx install larktools` | `pipx upgrade larktools` | `pipx uninstall larktools` |
 | Python (pip) | `pip install larktools` | `pip install -U larktools` | `pip uninstall larktools` |
-| Node.js | `npm install -g larktools` | `npm update -g larktools` | `npm uninstall -g larktools` |
+| Node.js | `npm install -g @verhas/larktools` | `npm update -g @verhas/larktools` | `npm uninstall -g @verhas/larktools` |
 | Rust | `cargo install larktools` | `cargo install larktools` | `cargo uninstall larktools` |
 | nothing | download a binary (below) | download again | delete the file |
 
@@ -39,10 +39,11 @@ later, because Python is only the delivery vehicle. On macOS with Homebrew Pytho
 distributions that protect the system Python, a global `pip install` is refused. Use `uv tool` or `pipx`,
 or install into a virtualenv.
 
-**npm.** `larktools` depends on one small package per platform (`@verhas/larktools-darwin-arm64`, …).
+**npm.** The package is `@verhas/larktools` (npm refuses the plain name `larktools` as too similar to
+an unrelated package); the command it installs is `larktools`. It depends on one small package per platform (`@verhas/larktools-darwin-arm64`, …).
 npm installs only the one that matches your machine, and runs no install scripts. Do not install with
 `--omit=optional` or `--no-optional`, because that skips the binary. You can run it once without
-installing: `npx larktools --version`.
+installing: `npx @verhas/larktools --version`.
 
 **crates.io.** `cargo install` compiles the program, which takes a minute or two.
 

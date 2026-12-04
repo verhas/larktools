@@ -624,3 +624,13 @@ are not expanded (spec §9).
 *Reasoning*: the expansion stands in for a Unix shell on Windows, so it follows POSIX `sh` (braces
 are a separate shell step), adapted only where Windows paths force it (`\`). An agent has no shell
 and can list files itself; expanding there would make one path mean several files.
+
+## D75. The npm package is `@verhas/larktools` (2026-12-04)
+
+The main npm package is published as `@verhas/larktools`, next to the platform packages
+`@verhas/larktools-<platform>`. The command it installs stays `larktools`; crates.io and PyPI keep
+the name `larktools`.
+
+*Reasoning*: npm refused the first publish of `larktools` as "too similar to existing package
+lark-tools" (an unrelated, abandoned package of Lark/Feishu deploy scripts, one version from 2023).
+The similarity rule is automatic; the scope is what npm suggests and matches the platform packages.

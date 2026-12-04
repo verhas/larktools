@@ -6,7 +6,7 @@ A release is one tag. `.github/workflows/release.yml` then checks, builds and pu
 |---|---|---|
 | crates.io | the source | `cargo install larktools` |
 | PyPI | one wheel per platform with the compiled binary inside (maturin, `bindings = "bin"`), plus the sdist | `pip install larktools` / `uv tool install larktools` |
-| npm | `larktools` plus one package per platform (`@verhas/larktools-linux-x64`, …) holding the binary | `npm install -g larktools` / `npx larktools` |
+| npm | `@verhas/larktools` plus one package per platform (`@verhas/larktools-linux-x64`, …) holding the binary | `npm install -g @verhas/larktools` / `npx @verhas/larktools` |
 | GitHub Release | binary archives with SHA-256 checksums | download, or `cargo binstall larktools` |
 
 Platforms: Linux x86_64 and aarch64 (manylinux and musllinux wheels, static musl binaries), macOS x86_64
@@ -24,7 +24,8 @@ and Apple Silicon, Windows x86_64.
    environment `pypi`. In GitHub: Settings → Environments → create `pypi`. The environments
    have no reviewers and no branch rules, as in marklark.
 3. **npm.**
-   1. The npm account `verhas` (two-factor authentication on) is the one marklark uses. The platform
+   1. The npm account `verhas` (two-factor authentication on) is the one marklark uses. The main
+      package is `@verhas/larktools`: npm refuses `larktools` as too similar to `lark-tools` (D75). The platform
       packages live in the user scope `@verhas/…`, as marklark's do, so no organisation is needed.
    2. **A new package's first version is published by hand**, from your terminal with 2FA: npm lets a
       token that bypasses 2FA only *stage* a first version (`E_STAGE_REQUIRED`), and trusted
@@ -32,14 +33,14 @@ and Apple Silicon, Windows x86_64.
       publish:
 
       ```sh
-      gh run download <run-id> -p 'binary-*' -D /tmp/ml && mkdir /tmp/ml/a && find /tmp/ml -type f -name 'larktools-*' -exec mv {} /tmp/ml/a/ \;
-      node npm/build.mjs <version> /tmp/ml/a /tmp/ml/npm
+      gh run download <run-id> -p 'binary-*' -D /tmp/larktools-npm && mkdir /tmp/larktools-npm/a && find /tmp/larktools-npm -type f -name 'larktools-*' -exec mv {} /tmp/larktools-npm/a/ \;
+      node npm/build.mjs <version> /tmp/larktools-npm/a /tmp/larktools-npm/npm
       npm login
-      for d in /tmp/ml/npm/*-*/ /tmp/ml/npm/larktools/; do (cd "$d" && npm publish --access public); done
+      for d in /tmp/larktools-npm/npm/*-*/ /tmp/larktools-npm/npm/larktools/; do (cd "$d" && npm publish --access public); done
       ```
 
-      (platform packages first, `larktools` last). This is needed again only if a platform is added.
-   3. Then, for each of the six packages (`larktools`, `@verhas/larktools-linux-x64`,
+      (platform packages first, `@verhas/larktools` last; its files are in `npm/out/larktools/`). This is needed again only if a platform is added.
+   3. Then, for each of the six packages (`@verhas/larktools`, `@verhas/larktools-linux-x64`,
       `@verhas/larktools-linux-arm64`, `@verhas/larktools-darwin-x64`, `@verhas/larktools-darwin-arm64`,
       `@verhas/larktools-win32-x64`): npmjs.com → the package → Settings → Trusted Publisher → GitHub
       Actions: owner `verhas`, repository `larktools`, workflow `release.yml`, environment `npm`. From

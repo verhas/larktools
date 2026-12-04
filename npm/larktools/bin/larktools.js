@@ -14,7 +14,7 @@ try {
   console.error(
     `larktools: no binary for ${process.platform}-${process.arch} (package ${pkg} is not installed).\n` +
       "Supported: linux-x64, linux-arm64, darwin-x64, darwin-arm64, win32-x64.\n" +
-      "If you installed with --no-optional or --omit=optional, reinstall without it.\n" +
+      "If you installed @verhas/larktools with --no-optional or --omit=optional, reinstall without it.\n" +
       "Other ways to install: cargo install larktools, pip install larktools."
   );
   process.exit(2);
