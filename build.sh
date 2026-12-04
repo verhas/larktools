@@ -93,6 +93,7 @@ release() {
 
     say "version $old → $version"
     sed -i.bak "1,/^version = /s/^version = \".*\"$/version = \"$version\"/" Cargo.toml && rm Cargo.toml.bak
+    cargo update --workspace --offline --quiet # Cargo.lock follows the new version, nothing else
     build
     smoke
     say "commit, push, tag"
