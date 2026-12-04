@@ -634,3 +634,30 @@ the name `larktools`.
 *Reasoning*: npm refused the first publish of `larktools` as "too similar to existing package
 lark-tools" (an unrelated, abandoned package of Lark/Feishu deploy scripts, one version from 2023).
 The similarity rule is automatic; the scope is what npm suggests and matches the platform packages.
+
+## D76. A command needs at least one document (2026-12-04)
+
+Running a command without documents is a usage error (exit 3) with an example:
+"no documents given: name the documents for `number`, for example `larktools number docs/*.md`". Over
+MCP, `documents` must have at least one path. This replaces "zero documents is allowed" of D67.
+
+*Reasoning*: a command proposes content for its documents; without any it can do nothing, and no
+user means that. A silent success hides the mistake (a glob the shell expanded to nothing, a
+forgotten argument).
+
+## D77. Messages for users, not for script authors (2026-12-04)
+
+- A script stopped by `fail()` or by a host function's refusal shows the command's message and its
+  place in the script (`  (at <file>:<line>)`), not a traceback. Other errors are bugs in the script:
+  the traceback stays, with a note saying so. `LARKTOOLS_TRACEBACK=1` shows the traceback always.
+- `--help` starts with the version.
+- An unknown command's error says how to get it. When no command is installed in any scope (a new
+  user), whatever the name, it suggests the starter package:
+  `larktools -i https://github.com/verhas/larktools-markdown`; otherwise `larktools -l` and
+  `larktools -i <git-url>`. `-l` with nothing installed says the same. larktools knows only the
+  starter package's URL (`STARTER_PACKAGE` in `src/lookup.rs`), not its commands: it suggests no
+  package for a particular command name (owner, 2026-12-04).
+
+*Reasoning* (owner, 2026-12-04): a traceback answers the script author's question, not the user's;
+`fail()` is how a script talks to its user. A new user's first command fails because nothing is
+installed, and the message should say how to start.

@@ -103,6 +103,16 @@ fn run_inner(req: &Request, io: &mut Io, report: &mut Vec<String>) -> Result<u8,
     let env = Environment { root: root.clone(), home: req.home.clone(), larktools_path: req.larktools_path.clone() };
     let scopes = lookup::scopes(&env).map_err(|e| stop(exit::USAGE, e.to_string()))?;
     let cmd_ref = lookup::find_command(&scopes, &req.command).map_err(|e| stop(exit::USAGE, e.to_string()))?;
+    if req.documents.is_empty() {
+        return Err(stop(
+            exit::USAGE,
+            format!(
+                "no documents given: name the documents for `{0}`, for example `larktools {0} docs/*.md` \
+                 (`-` reads standard input; `larktools -h {0}` shows its documentation)",
+                req.command
+            ),
+        ));
+    }
 
     let mut options = BTreeMap::new();
     for (k, v) in &req.options {
@@ -120,7 +130,7 @@ fn run_inner(req: &Request, io: &mut Io, report: &mut Vec<String>) -> Result<u8,
     let libraries = Libraries::new(&scopes, &globals);
     let cmd = lookup::load_command(&cmd_ref, &libraries).map_err(|e| stop(exit::SCRIPT, e))?;
 
-    let base = Base { cmd: &cmd, globals: &globals, level: req.level, options, sandbox, root_components };
+    let base = Base { cmd: &cmd, globals: &globals, level: req.level, options, sandbox, root_components, root: root.clone() };
     let mut inputs: Vec<DocInput> = docs.iter().map(|d| d.input.clone()).collect();
 
     // time_generated before main (D62).
@@ -153,6 +163,8 @@ struct Base<'a> {
     options: BTreeMap<String, OptValue>,
     sandbox: Arc<Sandbox>,
     root_components: Vec<String>,
+    /// The project root, to show script files relative to it in messages.
+    root: PathBuf,
 }
 
 impl Base<'_> {
@@ -187,12 +199,12 @@ fn time_generated(base: &Base, inputs: &[DocInput], now: Time) -> Result<(Vec<Op
     let times = Module::with_temp_heap(|module| {
         let mut eval = Evaluator::new(&module);
         let heap = module.heap();
-        let f = command_function(base, &module, &mut eval, "time_generated").map_err(|e| e.to_string())?;
+        let f = command_function(base, &module, &mut eval, "time_generated").map_err(|e| script_error(base, &e))?;
         let ctx = heap.alloc(Ctx { state: state.clone() });
         let mut times = Vec::new();
         for (i, d) in inputs.iter().enumerate() {
             let doc = heap.alloc(FileObj { state: state.clone(), kind: FileKind::Doc(i) });
-            let r = eval.eval_function(f, &[ctx, doc], &[]).map_err(|e| e.to_string())?;
+            let r = eval.eval_function(f, &[ctx, doc], &[]).map_err(|e| script_error(base, &e))?;
             if r.is_none() {
                 times.push(None);
             } else if let Some(t) = r.downcast_ref::<Time>() {
@@ -205,6 +217,37 @@ fn time_generated(base: &Base, inputs: &[DocInput], now: Time) -> Result<(Vec<Op
     })?;
     let messages = state.lock().messages.clone();
     Ok((times, messages))
+}
+
+/// How an error that stopped a script is shown (D77). A message the script meant for the user
+/// (`fail()`) or a refusal by a host function is shown as the command's message with its place in the
+/// script; any other error is a bug in the script and keeps the traceback, which its author needs.
+/// `LARKTOOLS_TRACEBACK=1` shows the traceback always.
+fn script_error(base: &Base, e: &starlark::Error) -> String {
+    use starlark::ErrorKind;
+    let traceback = std::env::var_os("LARKTOOLS_TRACEBACK").is_some_and(|v| !v.is_empty() && v != "0");
+    let place = || {
+        e.span().map(|s| {
+            let r = s.resolve();
+            let file = Path::new(&r.file);
+            let file = file.strip_prefix(&base.root).unwrap_or(file);
+            format!("{}:{}", file.display(), r.span.begin.line + 1)
+        })
+    };
+    match e.kind() {
+        ErrorKind::Fail(m) | ErrorKind::Native(m) | ErrorKind::Other(m) if !traceback => {
+            let mut out = format!("{}: {}", base.cmd.name, format!("{m:#}").trim());
+            if let Some(p) = place() {
+                out.push_str(&format!("\n  (at {p})"));
+            }
+            out
+        }
+        _ if traceback => e.to_string(),
+        _ => format!(
+            "{e}\nThis is a bug in the script of `{}`, not a problem with your documents or options.",
+            base.cmd.name
+        ),
+    }
 }
 
 /// A top-level function of the command, as a value in `module`.
@@ -231,7 +274,7 @@ fn execute(base: &Base, inputs: &[DocInput], now: Time, phase: Phase) -> RunResu
         let docs = heap.alloc(AllocList(docs));
         eval.eval_function(main, &[ctx, docs], &[]).map(|_| ())
     })
-    .map_err(|e| e.to_string());
+    .map_err(|e| script_error(base, &e));
     let m = state.lock();
     let mut stopped = outcome.err();
     if stopped.is_none() {

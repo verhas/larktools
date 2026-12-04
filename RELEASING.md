@@ -65,23 +65,62 @@ and Apple Silicon, Windows x86_64.
 
 ## Each release
 
-1. Write `docs/release-notes/X.Y.Z.md`; it becomes the text of the GitHub Release (a tag without it
-   fails in the first job). Commit and push it.
-2. Optional dry run: `./build.sh dry-run` (or Actions → release → *Run workflow*). It builds, signs,
-   smoke-tests on every OS and publishes nothing.
-3. `./build.sh release X.Y.Z`: sets the version in `Cargo.toml` and `Cargo.lock`, runs the tests,
-   clippy and the smoke test locally, commits "Release X.Y.Z", pushes, tags `vX.Y.Z`, pushes the tag,
-   waits for the workflow and shows what each registry has (`./build.sh status X.Y.Z` again later:
-   the registries take a few minutes).
+Every release is public: a version on crates.io or PyPI can never be reused, not even after a yank
+or a deletion, so there is no practice release.
+
+```sh
+cd ~/github/larktools
+git pull
+
+# 1. Release notes: they become the text of the GitHub Release; a tag without them fails.
+$EDITOR docs/release-notes/X.Y.Z.md
+git add docs/release-notes/X.Y.Z.md
+git commit -m "Release notes for X.Y.Z"
+git push
+
+# 2. Optional dry run: builds, signs and smoke-tests on every OS, publishes nothing (~25 min).
+#    Also: Actions → release → Run workflow.
+./build.sh dry-run
+
+# 3. The release (~30 min).
+./build.sh release X.Y.Z
+
+# 4. A few minutes later, when the registries have caught up (npm is the slowest).
+./build.sh status X.Y.Z
+```
+
+The notes file follows the earlier ones in `docs/release-notes/`: a title, the date, then sections
+such as *Fixed*, *Changed*, *Release process*. Use absolute links (`https://github.com/verhas/larktools/blob/main/…`):
+the file is also shown on the GitHub Release page, where relative links break.
+
+`./build.sh release X.Y.Z` does, in order:
+
+1. Checks that you are on `main` with no local changes and nothing unpushed, that
+   `docs/release-notes/X.Y.Z.md` exists, and that `X.Y.Z` is newer than the current version and not
+   tagged yet.
+2. Sets `version = "X.Y.Z"` in `Cargo.toml` and updates `Cargo.lock`.
+3. Runs the tests, clippy, a release build and the smoke test on this machine.
+4. Commits "Release X.Y.Z", pushes, tags `vX.Y.Z` and pushes the tag.
+5. Waits for the release workflow and prints each job's result; it exits with 1 if a job failed.
+6. Shows what crates.io, PyPI, npm and GitHub Releases have.
 
 The workflow refuses a tag that does not match the `Cargo.toml` version. Its `smoke` job installs the
-archive, the wheel and the npm packages on Linux x86_64 and aarch64, macOS Apple Silicon and Intel, and Windows,
-and runs them on the examples (`.github/scripts/smoke.sh`, also `./build.sh smoke` locally); nothing is
-published unless all pass. Intel macOS runs on `macos-15-intel`, GitHub's last Intel image (until
-about fall 2027); after that, smoke-test the x86_64 binary under Rosetta 2 on `macos-latest`.
+archive, the wheel and the npm packages on Linux x86_64 and aarch64, macOS Apple Silicon and Intel,
+and Windows, and runs them on the examples (`.github/scripts/smoke.sh`, also `./build.sh smoke`
+locally); nothing is published unless all pass. Intel macOS runs on `macos-15-intel`, GitHub's last
+Intel image (until about fall 2027); after that, smoke-test the x86_64 binary under Rosetta 2 on
+`macos-latest`.
 
-A version, once on crates.io or PyPI, can never be reused — not even after a yank or a deletion. If a
-release goes wrong, fix it and release the next patch version.
+### When something fails
+
+- **Before the tag is pushed** (steps 1–3 of `build.sh release`): nothing is published. Fix the
+  problem, `git checkout Cargo.toml Cargo.lock`, and run `./build.sh release X.Y.Z` again.
+- **In the workflow, before publishing** (tests, builds, signing, smoke tests): nothing is out. Fix
+  the problem and release the next patch version; the tag `vX.Y.Z` stays as a record of the attempt.
+- **In a publishing job only** (`crates`, `pypi`, `npm`, `github-release`): fix the cause (a token, a
+  trusted-publisher setting) and click *Re-run failed jobs* on the run, or
+  `gh run rerun <run-id> --failed -R verhas/larktools`. The npm job skips the packages that are
+  already published, so a rerun is safe.
 
 ## Checked locally
 

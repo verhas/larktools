@@ -53,7 +53,7 @@ Options need no declaration.
   time (D63).
 - `--partial`: when some documents failed, still write the proposals of the others (D57).
 
-### 3.3 Documents [decided] (D19, D22, D40)
+### 3.3 Documents [decided] (D19, D22, D40, D76)
 
 - Any file may be a document, text or binary.
 - A directory is an error. A script that works on a directory takes it as an option and reads it at
@@ -63,7 +63,8 @@ Options need no declaration.
 - On Windows, larktools expands arguments that contain glob characters, with Unix shell syntax and
   semantics, skipping gitignored and secret files (§6.4). On Unix the shell expands; a quoted `'*.md'`
   is a file named `*.md`.
-- Zero documents is allowed (`docs` is empty). The same file named twice is a usage error.
+- At least one document is required: without one there is nothing to do, so it is a usage error that
+  shows an example (D76). The same file named twice is a usage error.
   A glob that matches nothing on Windows is an error (as in zsh), not a literal.
 - Details of the Windows expansion (`src/glob.rs`, D74):
   - An argument is a pattern when it contains `*`, `?` or `[`. The syntax is POSIX `sh` filename
@@ -124,10 +125,18 @@ package, the package's own `lib/` is searched first. `load("pkg::markdown.star",
 library. `load("./x.star", …)` and `load("../x.star", …)` are relative to the loading file. A library's
 top level may only define functions and constants. Load cycles are errors.
 
-### 4.5 Help [decided] (D25)
+### 4.5 Help [decided] (D25, D77)
 
 A command's module docstring is its help text (`-h COMMAND`), its MCP tool description, and its first
 line is its `-l` summary. A command without a docstring is listed with an empty summary.
+
+`--help` starts with `larktools X.Y.Z`. An unknown command's error says how to get one (D77):
+
+- when no command is installed in any scope (a new user), whatever the name: install the starter
+  package, `larktools -i https://github.com/verhas/larktools-markdown`, or write one in
+  `.larktools/commands/<name>.star`; `-l` says the same. larktools knows only this URL, not the
+  package's commands;
+- otherwise: `larktools -l` and `larktools -i <git-url>`.
 
 ## 5. Script API
 
@@ -333,7 +342,7 @@ verify = false                  # optional: no check for this package (§8.2)
 `larktools --mcp -aN` serves on stdio; the level is fixed for the session. Each command is a tool
 (name: `ft`, or `pkg__ft` for `pkg::ft`, as MCP tool names allow no `:`; the naming rule of §4.2 keeps
 it unambiguous, D72), described by its docstring,
-with input `{documents: [path…], options: {name: str|bool}, mode: "apply"|"diff"|"check"}`; `mode` is
+with input `{documents: [path…] (at least one, D76), options: {name: str|bool}, mode: "apply"|"diff"|"check"}`; `mode` is
 required, so the agent passes what the user asked for. Option values are strings as on the command
 line (a list option is comma-separated); the script converts them (D45). Results: changed documents, the diff for
 `diff`, warnings, the error. The command list is rescanned on every `tools/list`.
@@ -366,12 +375,24 @@ line (a list option is comma-separated); the script converts them (D45). Results
 
 Everything except the document (filter mode) and the diff (`--diff`) goes to stderr.
 
+When a script stops (D77), `fail("…")` and a host function's refusal (a level not granted, a file
+missing) are shown as the command's message with its place in the script, without a traceback:
+
+```text
+larktools-markdown::number: --levels=1-7: Markdown heading levels are 1 to 6; give N-M with N <= M, for example --levels=2-4
+  (at .larktools/installed/larktools-markdown/commands/number.star:25)
+larktools: `larktools-markdown::number` stopped; nothing written
+```
+
+Any other error is a bug in the script: the traceback is kept, with the note that the script is at
+fault, not the documents or options. `LARKTOOLS_TRACEBACK=1` shows the traceback always.
+
 | Code | Meaning |
 |---|---|
 | 0 | success (changes applied, or nothing to change) |
 | 1 | `--check`: a document would change |
 | 2 | a document failed, `ctx.error` was called, or the script stopped (`fail`, runtime error, level not granted, `accept` failed, unknown option, unfinished document) |
-| 3 | usage error (bad options, unknown or ambiguous command, directory argument, no glob match) |
+| 3 | usage error (bad options, unknown or ambiguous command, no documents, directory argument, no glob match) |
 | 4 | file error (cannot read or write, changed on disk while running) |
 
 ## 11. Architecture [decided] (D11, D29)

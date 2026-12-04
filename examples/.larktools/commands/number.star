@@ -18,11 +18,11 @@ load("markdown.star", "headings")
 def _levels(spec):
     parts = spec.split("-")
     if len(parts) > 2 or not all([p.isdigit() for p in parts]):
-        fail("--levels: expected N or N-M, got " + spec)
+        fail("--levels=" + spec + ": give a heading level N or a range N-M, for example --levels=2-4")
     lo = int(parts[0])
     hi = int(parts[-1])
     if lo < 1 or hi > 6 or lo > hi:
-        fail("--levels: expected 1 <= N <= M <= 6, got " + spec)
+        fail("--levels=" + spec + ": Markdown heading levels are 1 to 6; give N-M with N <= M, for example --levels=2-4")
     return lo, hi
 
 def _is_number(word):

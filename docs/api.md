@@ -231,7 +231,9 @@ start = int(start) if start != None else 1
 - `f.warn` / `f.error` print `path:line: warning: message` / `path:line: error: message`, the compiler
   format editors link to; `line` is 1-based and optional. `ctx.warn` / `ctx.error` print without a
   location.
-- `fail(message)` stops the script at once; larktools adds the script's file and line.
+- `fail(message)` stops the script at once; the user sees the message, prefixed with the command's name
+  and followed by the script's file and line, without a traceback (D77). Write it for the user:
+  name the option and its value, say what is valid, give an example.
 
 ### 6.1 What gets written (D57)
 

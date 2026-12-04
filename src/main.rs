@@ -22,6 +22,7 @@ use larktools::time::Time;
     name = "larktools",
     version,
     about = "Run sandboxed, user-managed Starlark scripts that edit text documents",
+    help_template = "{name} {version}\n{about}\n\n{usage-heading} {usage}\n\n{all-args}{after-help}",
     disable_help_flag = true
 )]
 struct Cli {
@@ -196,7 +197,11 @@ fn inspect(cli: &Cli) -> Option<ExitCode> {
         Err(e) => return Some(usage(e)),
     };
     if cli.list {
-        for (name, label, file) in lookup::list_commands(&scopes) {
+        let commands = lookup::list_commands(&scopes);
+        if commands.is_empty() {
+            eprintln!("larktools: {}", lookup::starter_hint());
+        }
+        for (name, label, file) in commands {
             let summary = std::fs::read_to_string(&file)
                 .ok()
                 .and_then(|s| lookup::docstring(&s))

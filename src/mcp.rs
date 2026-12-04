@@ -164,6 +164,7 @@ fn input_schema() -> JsonObject {
             "documents": {
                 "type": "array",
                 "items": {"type": "string"},
+                "minItems": 1,
                 "description": "Paths of the documents to process, relative to the project directory the server runs in, or absolute."
             },
             "options": {

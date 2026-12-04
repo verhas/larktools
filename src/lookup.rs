@@ -34,7 +34,8 @@ pub struct Environment {
 pub enum LookupError {
     /// A malformed command or package name.
     BadName(String),
-    Unknown { name: String, searched: Vec<PathBuf> },
+    /// `installed_any`: whether any scope has a command at all; without one the user is new (D77).
+    Unknown { name: String, searched: Vec<PathBuf>, installed_any: bool },
     Ambiguous { name: String, candidates: Vec<String> },
     /// `config.toml` cannot be read.
     Config(String),
@@ -46,13 +47,18 @@ impl fmt::Display for LookupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LookupError::BadName(n) => write!(f, "{n:?} is not a command name ({NAME_RULE}; or package::command)"),
-            LookupError::Unknown { name, searched } => {
+            LookupError::Unknown { name, searched, installed_any } => {
                 write!(f, "unknown command `{name}`; searched ")?;
                 if searched.is_empty() {
-                    write!(f, "nothing: no .larktools directory in the project or the home directory")
+                    write!(f, "nothing: no .larktools directory in the project or the home directory")?;
                 } else {
                     let dirs: Vec<String> = searched.iter().map(|d| d.display().to_string()).collect();
-                    write!(f, "{}", dirs.join(", "))
+                    write!(f, "{}", dirs.join(", "))?;
+                }
+                if *installed_any {
+                    write!(f, "\n`larktools -l` lists the installed commands; install more from a git repository with\n  larktools -i <git-url>")
+                } else {
+                    write!(f, "\n{}", starter_hint())
                 }
             }
             LookupError::Ambiguous { name, candidates } => {
@@ -65,6 +71,17 @@ impl fmt::Display for LookupError {
 }
 
 impl std::error::Error for LookupError {}
+
+/// The package suggested to a new user, one with no command installed in any scope (D77).
+/// larktools knows nothing about its commands; it only names where to start.
+pub const STARTER_PACKAGE: &str = "https://github.com/verhas/larktools-markdown";
+
+/// What larktools says when no command is installed (unknown command, `-l`).
+pub fn starter_hint() -> String {
+    format!(
+        "no commands are installed yet. To start, install the Markdown commands:\n  larktools -i {STARTER_PACKAGE}\nor write your own as .larktools/commands/<name>.star"
+    )
+}
 
 /// The rule for names, as messages give it (spec §4.2, D72).
 pub const NAME_RULE: &str = "lowercase letters, digits, `_` and `-`, starting with a letter, a digit or `_`; \
@@ -221,7 +238,11 @@ pub fn find_command(scopes: &[Scope], name: &str) -> Result<CommandRef, LookupEr
     {
         return Err(LookupError::NotInstalled(p.to_owned(), cmd));
     }
-    Err(LookupError::Unknown { name: name.to_owned(), searched: scopes.iter().map(|s| s.dir.clone()).collect() })
+    Err(LookupError::Unknown {
+        name: name.to_owned(),
+        searched: scopes.iter().map(|s| s.dir.clone()).collect(),
+        installed_any: !list_commands(scopes).is_empty(),
+    })
 }
 
 /// Every command in every scope, in lookup order: `(name, scope label, file)`. A name already listed

@@ -865,8 +865,10 @@ fn mcp_serves_commands_as_tools() {
     assert!(tools.iter().any(|t| t["name"] == "peek"), "commands are rescanned on tools/list");
     let (err, r) = m.call("peek", serde_json::json!({"documents": [], "mode": "apply", "level": 3}));
     assert!(err && r["messages"][0].as_str().unwrap().contains("unknown argument `level`"), "{r}");
-    let (err, r) = m.call("peek", serde_json::json!({"documents": [], "mode": "apply"}));
+    let (err, r) = m.call("peek", serde_json::json!({"documents": ["a.md"], "mode": "apply"}));
     assert!(err && r["status"] == "script_error", "{r}");
+    let (err, r) = m.call("peek", serde_json::json!({"documents": [], "mode": "apply"}));
+    assert!(err && r["status"] == "usage_error" && r["messages"][0].as_str().unwrap().contains("no documents given"), "{r}");
 }
 
 #[test]
@@ -874,4 +876,46 @@ fn mcp_refuses_command_line_documents_and_modes() {
     let p = Project::new(&[("a.md", "x\n")]);
     assert_eq!(p.run(&["--mcp", "shout", "a.md"]).code, 3);
     assert_eq!(p.run(&["--mcp", "--diff"]).code, 3);
+}
+
+#[test]
+fn messages_help_new_users() {
+    let p = Project::new(&[("a.md", "x\n")]);
+    // --help starts with the version.
+    let out = p.run(&["--help"]);
+    assert!(out.stdout.starts_with(&format!("larktools {}", env!("CARGO_PKG_VERSION"))), "{}", out.stdout);
+
+    // Nothing installed: any unknown command and -l point to the starter package.
+    let url = "larktools -i https://github.com/verhas/larktools-markdown";
+    for args in [&["frob", "a.md"][..], &["number", "a.md"][..], &["pkg::x", "a.md"][..]] {
+        let out = p.run(args);
+        assert_eq!(out.code, 3);
+        assert!(out.stderr.contains(url), "{}", out.stderr);
+    }
+    let out = p.run(&["-l"]);
+    assert!(out.stderr.contains("no commands are installed yet") && out.stderr.contains(url), "{}", out.stderr);
+
+    // With a command installed: a generic hint, the same for every name.
+    p.command("shout", "def main(ctx, docs):\n    n = ctx.option(\"n\", \"1\")\n    if not n.isdigit():\n        fail(\"--n=\" + n + \": give a number\")\n    for d in docs:\n        d.checked()\n");
+    let out = p.run(&["frob", "a.md"]);
+    assert!(out.stderr.contains("`larktools -l` lists the installed commands") && out.stderr.contains("-i <git-url>"), "{}", out.stderr);
+    let out = p.run(&["align-tables", "a.md"]);
+    assert!(!out.stderr.contains(url) && out.stderr.contains("-i <git-url>"), "{}", out.stderr);
+
+    // No documents is a usage error.
+    let out = p.run(&["shout"]);
+    assert_eq!(out.code, 3);
+    assert!(out.stderr.contains("no documents given") && out.stderr.contains("larktools shout docs/*.md"), "{}", out.stderr);
+
+    // fail() is the command's message, with its place, and no traceback.
+    let out = p.run(&["shout", "--n=x", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.starts_with("shout: --n=x: give a number\n  (at .larktools/commands/shout.star:4)"), "{}", out.stderr);
+    assert!(!out.stderr.contains("Traceback"), "{}", out.stderr);
+
+    // A bug in a script keeps the traceback and says so.
+    p.command("bug", "def main(ctx, docs):\n    x = 1 + \"a\"\n");
+    let out = p.run(&["bug", "a.md"]);
+    assert_eq!(out.code, 2);
+    assert!(out.stderr.contains("Traceback") && out.stderr.contains("bug in the script of `bug`"), "{}", out.stderr);
 }

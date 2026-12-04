@@ -11,7 +11,8 @@ larktools --check align-tables *.md # in CI: fail if a table is not aligned
 
 larktools has no document features of its own. Each command is a Starlark script in a `.larktools`
 directory, yours (`~/.larktools`), your project's (`<project>/.larktools`), or installed from git
-(`larktools -i <url>`). A script reads the documents it is given and, for each, proposes new content,
+(`larktools -i <url>`; for Markdown, `larktools -i https://github.com/verhas/larktools-markdown`
+gives `number` and `align-tables`). A script reads the documents it is given and, for each, proposes new content,
 reports it checked, or reports it failed; larktools applies the proposals, atomically and only if the script succeeds, or
 shows a diff (`--diff`).
 

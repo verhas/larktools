@@ -1,5 +1,9 @@
 # Examples and acceptance tests
 
+The commands and the library are also published as a package,
+[larktools-markdown](https://github.com/verhas/larktools-markdown): in a documentation project,
+`larktools -i https://github.com/verhas/larktools-markdown` installs them.
+
 - `.larktools/commands/number.star`: number headings across documents (`larktools number`).
 - `.larktools/commands/align-tables.star`: align Markdown pipe tables (`larktools align-tables`).
 - `.larktools/lib/markdown.star`: Markdown helpers in plain Starlark (headings, fences, tables, front
